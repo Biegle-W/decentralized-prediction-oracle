@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jury ledger</title>
+<style>
+  body { font: 15px/1.45 -apple-system, Helvetica, Arial, sans-serif; margin: 0; background: #f3f7f8; color: #13212f; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 60px; }
+  .kicker { font: 700 11px/1 Helvetica; letter-spacing: .12em; color: #0b6f62; }
+  h1 { font-size: 34px; margin: 6px 0 4px; letter-spacing: -.02em; }
+  p.lead { color: #4a5a68; margin: 0 0 18px; max-width: 820px; }
+  .card { background: #fff; border: 1px solid #dfe7ec; border-radius: 12px; padding: 16px 18px; margin: 14px 0; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  button { background: #0f6b5c; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #edf1f4; vertical-align: top; }
+  code { font: 12px Menlo, monospace; }
+  .ok { color: #0b6f62; font-weight: 700; } .bad { color: #b3261e; font-weight: 700; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <div class="kicker">MITS6900G · JURY LEDGER</div>
+  <h1>Jury ledger node</h1>
+  <p class="lead">A small proof of work blockchain for Layer 2. Every juror registration, opened case, sealed vote and revealed vote is a signed transaction in a block. Each block stores the hash of the block before it, so changing any old record breaks the chain.</p>
+  <div class="card row">
+    <button id="mine">Mine block</button>
+    <button id="resolve">Resolve with other nodes</button>
+    <button id="refresh">Refresh</button>
+    <span id="status"></span>
+  </div>
+  <div class="card"><h2>Cases</h2><div id="cases"></div></div>
+  <div class="card"><h2>Pending transactions</h2><div id="pending"></div></div>
+  <div class="card"><h2>Blocks</h2><div id="chain"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
+const short = s => s.length > 16 ? s.slice(0, 8) + '…' + s.slice(-6) : s;
+async function load() {
+  const [c, t, k] = await Promise.all(['/chain', '/transactions/get', '/cases'].map(u => fetch(u).then(r => r.json())));
+  $('status').innerHTML = `Chain length ${c.length} · ` + (c.valid ? '<span class="ok">chain valid</span>' : '<span class="bad">chain INVALID</span>') + ` · ${k.jurors} registered jurors`;
+  $('chain').innerHTML = '<table><tr><th>Block</th><th>Transactions</th><th>Nonce</th><th>Previous hash</th><th>Block hash</th></tr>' +
+    c.chain.map((b, i) => `<tr><td>${esc(b.block_number)}</td><td>${esc(b.transactions.map(x => x.body.type).join(', ') || 'genesis')}</td><td>${esc(b.nonce)}</td><td><code>${esc(short(b.previous_hash))}</code></td><td><code>${esc(short(c.hashes[i]))}</code></td></tr>`).reverse().join('') + '</table>';
+  $('pending').innerHTML = t.transactions.length ? t.transactions.map(x => `<div><code>${esc(x.body.type)}</code> ${esc(JSON.stringify(x.body.data).slice(0, 120))}</div>`).join('') : 'None';
+  $('cases').innerHTML = Object.entries(k.cases).map(([id, c]) => `<div><b>${esc(id)}</b>: ${esc(c.question)}<br>LLM answer: ${esc(c.llm_answer)} · sealed votes ${c.commits} · revealed ${c.reveals}` +
+    (c.result && c.result.final ? `<br>Panel 1: ${esc(JSON.stringify(c.result.panels[0]))} · Panel 2: ${esc(JSON.stringify(c.result.panels[1]))}<br><b>Result: ${esc(c.result.outcome)}</b> (${esc(c.result.reason)})`
+      : c.result ? `<br>${esc(c.result.reason)}` : '') + '</div>').join('<hr>') || 'No cases yet';
+}
+$('mine').onclick = async () => { const r = await fetch('/mine').then(r => r.json()); $('status').textContent = `Mined block ${r.block_number}, nonce ${r.nonce}, hash ${short(r.hash)}`; setTimeout(load, 400); };
+$('resolve').onclick = async () => { const r = await fetch('/nodes/resolve').then(r => r.json()); $('status').textContent = r.message; setTimeout(load, 400); };
+$('refresh').onclick = load;
+load();
+</script>
+</body>
+</html>
