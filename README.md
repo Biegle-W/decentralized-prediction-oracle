@@ -2,8 +2,8 @@
 
 MITS6900G final project by Bruce Chen Wang and Huiqing Zhang.
 
-- Report: [report/Final-Project-Report.pdf](report/Final-Project-Report.pdf) (source: `report/report.tex`)
-- Presentation slides: [presentation/Presentation-Slides.pdf](presentation/Presentation-Slides.pdf) (source: `presentation/deck.html`)
+- Report: [report/Final-Project-Report.pdf](report/Final-Project-Report.pdf)
+- Presentation slides: [presentation/Presentation-Slides.pdf](presentation/Presentation-Slides.pdf)
 
 ## Overview
 
@@ -332,8 +332,8 @@ resolver/             Layer 1: the LLM resolver
 web/                  browser app (index.html, app.js, styles.css), counter evidence files, included ethers library
 ledger/               linked Python blockchain (node.py, ledger.py, eth.py, wallet.py, check.py, templates/, test_ledger.py)
 demo.mjs              deploys the contracts, plays cases 1 to 5, checks the results, opens case 6, syncs with the jury ledger
-report/               the report: Final-Project-Report.pdf and its LaTeX source (report.tex, two figures)
-presentation/         the slides: Presentation-Slides.pdf and their HTML source (deck.html, assets/)
+report/               the report (Final-Project-Report.pdf)
+presentation/         the presentation slides (Presentation-Slides.pdf)
 ```
 
 Generated files (`out/`, `cache/`, `web/config.json`, `resolver/out/`, `ledger/data/`) are ignored by git.

@@ -13,10 +13,4 @@ ledger/__pycache__/
 ledger/.venv/
 .venv/
 
-# OS and LaTeX build files
 .DS_Store
-report/*.aux
-report/*.log
-report/*.out
-report/*.synctex.gz
-report/report.pdf
