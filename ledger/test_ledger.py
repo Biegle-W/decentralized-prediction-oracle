@@ -701,6 +701,15 @@ class DocumentArchiveTests(unittest.TestCase):
         bc.mine()
         self.assertTrue(bc.valid_chain(bc.chain))
 
+        # A longer valid chain with the same events but without the archived documents is refused.
+        no_docs = Blockchain(LINK, eth, 'no-docs')
+        mirror_all(no_docs, eth)
+        while len(no_docs.chain) <= len(bc.chain):
+            no_docs.mine()
+        self.assertTrue(bc.valid_chain(no_docs.chain))
+        self.assertFalse(bc.resolve_conflicts([no_docs.chain]))
+        self.assertIn('llm_transcript', bc.state().cases['1']['documents'])
+
     def test_real_case_2_transcript_canonical_json(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = os.path.join(repo_root, 'resolver', 'out', 'case-2.json')
@@ -762,6 +771,14 @@ class ChainPoWAndConsensusTests(unittest.TestCase):
 
         node_b = Blockchain(LINK, eth, 'node-b')
         self.assertTrue(node_b.resolve_conflicts([node_a.chain]))
+        self.assertEqual(node_b.chain, node_a.chain)
+
+        # Longer valid chain of reward-only blocks that drops the mirrored events is refused.
+        empty = Blockchain(LINK, eth, 'node-c')
+        for _ in range(len(node_a.chain)):
+            empty.mine()
+        self.assertTrue(node_b.valid_chain(empty.chain))
+        self.assertFalse(node_b.resolve_conflicts([empty.chain]))
         self.assertEqual(node_b.chain, node_a.chain)
 
         # Longer chain with a forged record (even with valid proof of work) is refused.
@@ -882,6 +899,13 @@ class NodeApiAndCheckCliTests(unittest.TestCase):
             self.assertIsNone(r_cors_bad.headers.get('Access-Control-Allow-Origin'))
             r_cors_post_tx = client.post('/transactions/new', json={}, headers={'Origin': 'http://127.0.0.1:8000'})
             self.assertIsNone(r_cors_post_tx.headers.get('Access-Control-Allow-Origin'))
+            # Browser requests from other sites cannot change the node; its own explorer can.
+            r_csrf_reg = client.post('/nodes/register', data={'nodes': 'evil.example.com:80'},
+                                     headers={'Origin': 'https://evil.example.com'})
+            self.assertEqual(r_csrf_reg.status_code, 403)
+            self.assertEqual(client.get('/mine', headers={'Sec-Fetch-Site': 'cross-site'}).status_code, 403)
+            self.assertEqual(client.get('/nodes/resolve', headers={'Origin': 'null'}).status_code, 403)
+            self.assertEqual(client.get('/mine', headers={'Sec-Fetch-Site': 'same-origin'}).status_code, 200)
 
             # Test check.py against the Flask test client (no network sockets)
             def fake_get(url, timeout=5):
@@ -1020,13 +1044,18 @@ class NodeApiAndCheckCliTests(unittest.TestCase):
             import node as node_mod
             orig_get = node_mod.requests.get
             try:
-                def mock_get(url, timeout=5):
+                def mock_get(url, timeout=5, stream=False):
                     self.assertEqual(url, 'http://127.0.0.1:5001/chain')
+                    self.assertTrue(stream)
                     resp = c1.get('/chain')
                     class _Resp:
                         status_code = resp.status_code
-                        def json(self_inner):
-                            return resp.get_json()
+                        headers = {'Content-Length': str(len(resp.data))}
+                        def iter_content(self_inner, chunk_size=1):
+                            for i in range(0, len(resp.data), chunk_size):
+                                yield resp.data[i:i + chunk_size]
+                        def close(self_inner):
+                            pass
                     return _Resp()
                 node_mod.requests.get = mock_get
                 r_res = c2.get('/nodes/resolve')
@@ -1119,6 +1148,16 @@ class InputAndFailureTests(unittest.TestCase):
             self.assertEqual(r.status_code, 406)
             r = client.post('/nodes/register', json={'nodes': [1, 2]})
             self.assertEqual(r.status_code, 400)
+            r = client.post('/nodes/register', json={'nodes': ['http://a.example/x:1']})
+            self.assertEqual(r.status_code, 400)
+            nested = '[' * 200000 + ']' * 200000
+            r = client.post('/documents/new', json={'instance': INSTANCE, 'case_id': '1',
+                                                     'kind': 'llm_transcript', 'content': nested})
+            self.assertEqual(r.status_code, 406)
+            r = client.post('/transactions/new', data=nested, content_type='application/json')
+            self.assertEqual(r.status_code, 400)
+            r = client.post('/transactions/new', data=b' ' * (3 * 1024 * 1024), content_type='application/json')
+            self.assertEqual(r.status_code, 413)
 
 
 if __name__ == '__main__':

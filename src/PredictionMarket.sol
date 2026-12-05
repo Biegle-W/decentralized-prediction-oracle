@@ -8,7 +8,8 @@ import {JurorRegistry} from "./JurorRegistry.sol";
 /// @notice Minimal Yes/No market settled by the EventOracle.
 /// Winners split the whole pool in proportion to what each paid on the winning side. An
 /// Unresolved outcome refunds both sides. Registered jurors, the LLM resolver wallet and the
-/// identity verifier can never trade, so nobody who proposes or settles an answer has a bet on it.
+/// identity verifier can never trade from those wallets. The check is by wallet only, so it cannot
+/// see bets the same person places from another wallet.
 contract PredictionMarket {
     EventOracle public immutable oracle;
     JurorRegistry public immutable registry;

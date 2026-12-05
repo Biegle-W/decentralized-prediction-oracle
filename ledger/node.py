@@ -35,6 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.normpath(os.path.join(HERE, '..', 'web', 'config.json'))
 NODE_ADDRESS = re.compile(r'^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}$')
 ALLOWED_ORIGINS = frozenset({'http://127.0.0.1:8000', 'http://localhost:8000'})
+STATE_CHANGING_PATHS = frozenset({'/mine', '/nodes/register', '/nodes/resolve', '/transactions/new', '/documents/new'})
+MAX_REQUEST_BYTES = 2 * 1024 * 1024        # a 512 KiB transcript can double in size once escaped as a JSON string
+MAX_PEER_CHAIN_BYTES = 64 * 1024 * 1024    # largest peer /chain response read during consensus
 MAX_WAITING_DOCS = 100          # documents kept while their contract event is not mirrored yet
 WAITING_DOC_TTL = 600   # retry waiting documents for up to 10 minutes
 
@@ -62,6 +65,29 @@ def _known_logs_after(logs, link, after_pos):
             found.append((pos, log, decoded))
     found.sort(key=lambda item: item[0])
     return found
+
+
+def fetch_peer_chain(peer):
+    """Downloads a peer's chain, stopping once the response grows past MAX_PEER_CHAIN_BYTES."""
+    try:
+        response = requests.get(f'http://{peer}/chain', timeout=5, stream=True)
+        try:
+            if response.status_code != 200:
+                return None
+            declared = response.headers.get('Content-Length')
+            if declared is not None and declared.isdigit() and int(declared) > MAX_PEER_CHAIN_BYTES:
+                return None
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                body.extend(chunk)
+                if len(body) > MAX_PEER_CHAIN_BYTES:
+                    return None
+        finally:
+            response.close()
+        chain = json.loads(body).get('chain')
+    except (requests.RequestException, ValueError, AttributeError, RecursionError):
+        return None
+    return chain if isinstance(chain, list) else None
 
 
 class LedgerNode:
@@ -250,6 +276,33 @@ class LedgerNode:
 def create_app(node):
     """Builds the Flask application bound to a LedgerNode."""
     app = Flask(__name__, template_folder=os.path.join(HERE, 'templates'))
+    app.config['MAX_CONTENT_LENGTH'] = MAX_REQUEST_BYTES
+
+    @app.before_request
+    def _refuse_cross_site():
+        """Refuses browser requests from other sites on routes that change the node.
+
+        Peers and command line tools send no Origin header and pass. A browser page may call
+        these routes only from the web app origins or from this node's own explorer.
+        """
+        if request.path not in STATE_CHANGING_PATHS or request.method == 'OPTIONS':
+            return None
+        origin = request.headers.get('Origin')
+        if origin is not None:
+            if origin in ALLOWED_ORIGINS or origin == f'{request.scheme}://{request.host}':
+                return None
+            return jsonify({'message': 'Rejected: cross-site request'}), 403
+        if request.headers.get('Sec-Fetch-Site', 'none') not in ('same-origin', 'none'):
+            return jsonify({'message': 'Rejected: cross-site request'}), 403
+        return None
+
+    @app.errorhandler(413)
+    def _too_large(_error):
+        return jsonify({'message': f'Rejected: request body is larger than {MAX_REQUEST_BYTES} bytes'}), 413
+
+    @app.errorhandler(RecursionError)
+    def _too_deep(_error):
+        return jsonify({'message': 'Rejected: JSON is nested too deeply'}), 400
 
     @app.after_request
     def _add_cors(response):
@@ -557,19 +610,14 @@ def create_app(node):
             if node.blockchain is None:
                 return jsonify({'message': 'Node is waiting for deployment config', 'length': 0}), 503
             peers = sorted(node.blockchain.nodes)
-        chains = []
-        for peer in peers:
-            try:
-                response = requests.get(f'http://{peer}/chain', timeout=5)
-                chain = response.json().get('chain') if response.status_code == 200 else None
-            except (requests.RequestException, ValueError, AttributeError):
-                chain = None
-            if isinstance(chain, list):
-                chains.append(chain)
+        chains = [chain for chain in map(fetch_peer_chain, peers) if chain is not None]
         with node.lock:
             if node.blockchain is None:
                 return jsonify({'message': 'Node is waiting for deployment config', 'length': 0}), 503
-            replaced = node.blockchain.resolve_conflicts(chains)
+            try:
+                replaced = node.blockchain.resolve_conflicts(chains)
+            except (LedgerError, EthError) as error:
+                return jsonify({'message': f'Ethereum node not reachable, try again: {error}'}), 503
             length = len(node.blockchain.chain)
         return jsonify({
             'message': 'Our chain was replaced' if replaced else 'Our chain is authoritative',

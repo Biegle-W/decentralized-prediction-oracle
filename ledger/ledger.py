@@ -2,7 +2,8 @@
 
 Adapted from the course's base blockchain code: blocks with SHA-256 links, proof of work
 (difficulty 3), RSA-signed transactions, a fixed mining reward per block, full chain
-validation on replay, and longest valid chain consensus.
+validation on replay, and longest valid chain consensus (a longer chain must keep every
+record this node already holds).
 
 Each chain is bound by its genesis block to one deployment (chain_id, instance and the
 three contract addresses). It stores two transaction types:
@@ -229,7 +230,7 @@ def validate_document_static(case_id, kind, content):
             raise LedgerError('Transcript exceeds 512 KiB limit')
         try:
             doc = json.loads(content, parse_constant=_reject_json_constant)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise LedgerError(f'Transcript is not valid JSON: {exc}') from exc
         if not isinstance(doc, dict):
             raise LedgerError('Transcript JSON must be an object')
@@ -954,16 +955,44 @@ class Blockchain:
                 if any(not isinstance(tx, dict) or tx['body']['type'] == 'reward' for tx in txs[:-1]):
                     return False
             self.state(chain)
-        except (LedgerError, EthError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        except (LedgerError, EthError, KeyError, TypeError, ValueError, AttributeError, IndexError,
+                RecursionError):
             return False
         return True
 
+    @staticmethod
+    def keeps_records(ours, theirs):
+        """True if state `theirs` holds every mirrored event and archived document of state `ours`.
+
+        Events are mirrored in Ethereum log order with no gaps, so a chain that has reached the
+        same or a later log position holds every event we hold.
+        """
+        if ours.last_pos is not None and (theirs.last_pos is None or theirs.last_pos < ours.last_pos):
+            return False
+        for case_id, case in ours.cases.items():
+            other = theirs.cases.get(case_id)
+            for kind, doc in case['documents'].items():
+                if other is None or other['documents'].get(kind, {}).get('sha256') != doc['sha256']:
+                    return False
+        return True
+
     def resolve_conflicts(self, neighbour_chains):
-        """Consensus: adopt the longest valid chain from neighbours and keep still-valid pending txs."""
+        """Consensus: adopt the longest valid chain from neighbours that keeps every record we hold.
+
+        A longer chain that leaves out a mirrored event or an archived document is refused.
+        Still-valid pending txs are kept.
+        """
         new_chain = None
         max_length = len(self.chain)
+        ours = self.state()
         for chain in neighbour_chains:
-            if isinstance(chain, list) and len(chain) > max_length and self.valid_chain(chain):
+            if not (isinstance(chain, list) and len(chain) > max_length and self.valid_chain(chain)):
+                continue
+            try:
+                theirs = self.state(chain)
+            except (LedgerError, EthError):
+                continue
+            if self.keeps_records(ours, theirs):
                 max_length, new_chain = len(chain), chain
         if new_chain:
             pending, self.chain, self.transactions = self.transactions, new_chain, []

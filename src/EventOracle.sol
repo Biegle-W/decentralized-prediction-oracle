@@ -250,9 +250,10 @@ contract EventOracle {
         _scheduleDraw(c, id);
     }
 
-    /// @notice Draws the jury once the booked block exists. Anyone may call it, and the caller has
-    /// no effect on who is drawn. The chain only remembers the last 256 block hashes; if the booked
-    /// block is older than that, the draw is booked again on the next block instead.
+    /// @notice Draws the jury once the booked block exists. Anyone may call it. The caller's address
+    /// does not change who is drawn, but a caller can choose when to call. The chain only remembers
+    /// the last 256 block hashes; if the booked block is older than that, the draw is booked again
+    /// on the next block instead, so waiting that long gives a new draw.
     function drawJury(uint256 id) external {
         require(id != 0 && id <= caseCount, "Unknown case");
         Case storage c = cases[id];

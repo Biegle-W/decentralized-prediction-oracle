@@ -27,6 +27,7 @@ const reports = new Map(); // case id -> LLM report fetched from the local resol
 
 const LEDGER_POLL_MS = 2000;
 const LEDGER_POLL_LIMIT_MS = 20_000;
+const LEDGER_SLOW_POLL_MS = 10_000; // after the first 20 s, poll less often while the page is visible
 const LEDGER_CHECK_LABELS = [
   ['draw', 'Draw'],
   ['votes', 'Sealed votes'],
@@ -196,12 +197,16 @@ async function createCase(event) {
     const rules = byId('new-rules').value.trim();
     if (!question || !rules) throw new Error('Enter a question and resolution rules.');
     const localCutoff = byId('new-cutoff').value;
-    let cutoff;
-    if (localCutoff) cutoff = Math.floor(new Date(localCutoff).getTime() / 1000);
-    else {
-      // Anvil mines only on demand: mine one block so "latest" is the current chain time.
-      await chain.send('evm_mine', []);
-      cutoff = (await chain.getBlock('latest')).timestamp + CUTOFF_DELAY;
+    // Anvil mines only on demand: mine one block so "latest" is the current chain time.
+    await chain.send('evm_mine', []);
+    const chainNow = (await chain.getBlock('latest')).timestamp;
+    let cutoff = chainNow + CUTOFF_DELAY;
+    if (localCutoff) {
+      // The chain clock can run ahead of the wall clock (the demo moves time forward), so the
+      // picked time counts from now and is moved onto the chain clock by the same offset.
+      const offset = Math.floor((new Date(localCutoff).getTime() - Date.now()) / 1000);
+      if (!(offset > 0)) throw new Error('The cutoff must be in the future.');
+      cutoff = chainNow + offset;
     }
     const signer = await chain.getSigner(byId('wallets').value);
     const tx = await oracle.connect(signer).createCase(question, rules, cutoff, Number(byId('new-window').value));
@@ -421,6 +426,10 @@ function renderJury(c, juryPending, drawn, first, second, committedLogs, reveale
     byId('jury-note').textContent = `Jury draw pending (block ${c.drawBlock}). The 10 jurors are picked at random using the random value of block ${c.drawBlock}, which did not exist yet when the case was ${c.escalated ? 'escalated' : 'disputed'}. Any wallet can click Draw jury.`;
     return;
   }
+  if (jurors.length === 0 && (c.escalated || c.disputer !== ZERO)) {
+    byId('jury-note').textContent = `The jury draw deadline passed with no jury drawn, so there are no votes. At finalize the LLM answer stands${c.escalated ? ' (Unresolved for an escalated case)' : ' and the dispute bond is forfeited'}.`;
+    return;
+  }
   if (jurors.length === 0) {
     byId('jury-note').textContent = 'No jurors drawn. Only a dispute or an escalation draws 10 of the registered jurors at random.';
     return;
@@ -596,7 +605,7 @@ async function refreshLedger(id, c, ethBlock) {
     } catch {
       if (token === ledgerToken && id === Number(byId('cases').value)) {
         renderLedger(id, { mode: 'offline' });
-        if (Date.now() < deadline) ledgerPollTimer = setTimeout(() => { ledgerPollTimer = null; poll(); }, LEDGER_POLL_MS);
+        schedule();
       }
       return;
     }
@@ -623,12 +632,19 @@ async function refreshLedger(id, c, ethBlock) {
     const synced = instanceReady && Boolean(status.synced) && status.pending === 0 && status.waiting_documents === 0 && headCaughtUp && caseCaughtUp;
     renderLedger(id, { mode: 'online', status, detail, synced });
 
-    if (!synced && Date.now() < deadline) {
-      ledgerPollTimer = setTimeout(() => {
-        ledgerPollTimer = null;
-        poll();
-      }, LEDGER_POLL_MS);
-    }
+    if (!synced) schedule();
+  };
+
+  // Polls every 2 s for the first 20 s, then every 10 s. A hidden page skips the fetch but
+  // keeps the timer, so polling resumes when the page is shown again.
+  const schedule = () => {
+    if (token !== ledgerToken) return;
+    if (ledgerPollTimer !== null) clearTimeout(ledgerPollTimer);
+    ledgerPollTimer = setTimeout(() => {
+      ledgerPollTimer = null;
+      if (document.hidden) schedule();
+      else poll();
+    }, Date.now() < deadline ? LEDGER_POLL_MS : LEDGER_SLOW_POLL_MS);
   };
 
   await poll();

@@ -15,8 +15,8 @@
     <h2>Register a case</h2>
     <label>Question <input id="new-question" required maxlength="300"></label>
     <label>Resolution rules <textarea id="new-rules" required maxlength="2000" rows="3"></textarea></label>
-    <label>Observation cutoff (optional, local date and time) <input id="new-cutoff" type="datetime-local"></label>
-    <p>Leave the cutoff blank to set it 10 minutes after the current chain time. Trading closes at the cutoff.</p>
+    <label>Observation cutoff (optional, local date and time, counted from now) <input id="new-cutoff" type="datetime-local"></label>
+    <p>The page converts the picked time to chain time: a cutoff one hour from now becomes one hour after the current chain time. Leave it blank to set it 10 minutes after the current chain time. Trading closes at the cutoff.</p>
     <label>Phase window in seconds <input id="new-window" type="number" value="3600" min="1" max="604800" required></label>
     <button id="create-submit" type="submit">Register case</button>
   </form>

@@ -39,10 +39,17 @@ const caseIdOf = (value) => {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
-    req.on('data', (chunk) => {
+    const onData = (chunk) => {
       body += chunk;
-      if (body.length > MAX_BODY) reject(new HttpError(413, 'Request too large'));
-    });
+      if (body.length > MAX_BODY) {
+        // Stop reading: keep nothing more in memory and let the 413 close the connection.
+        req.off('data', onData);
+        req.pause();
+        body = '';
+        reject(new HttpError(413, 'Request too large'));
+      }
+    };
+    req.on('data', onData);
     req.on('end', () => resolve(body));
     req.on('error', reject);
   });
@@ -122,6 +129,7 @@ export async function startResolverEndpoint({
       });
     }
     const send = (status, body) => {
+      if (status === 413) headers.connection = 'close'; // do not read the rest of an oversized body
       res.writeHead(status, headers);
       res.end(status === 204 ? undefined : JSON.stringify(body));
     };
