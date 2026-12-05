@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Real world event oracle</title>
+<link rel="stylesheet" href="./styles.css">
+<main>
+  <header><p class="eyebrow">MITS6900G · ANVIL DEMO</p><h1>Real world event oracle</h1>
+  <p>Two layer resolution for a prediction market. An LLM resolver with no bets in the market, whose evidence server runs in a permission sandbox, signs an answer and proposes it after the cutoff. A dispute (with a 0.1 ETH bond), or an answer with low confidence, goes to two randomly drawn panels of verified jurors: one person, one vote, and no juror may trade.</p></header>
+  <section class="controls"><label>Case <select id="cases"></select></label>
+    <label>Local demo wallet <select id="wallets"></select></label>
+    <button id="refresh" type="button">Refresh</button>
+    <button id="toggle-create" type="button" aria-controls="create" aria-expanded="false">New case</button></section>
+  <form id="create" hidden>
+    <h2>Register a case</h2>
+    <label>Question <input id="new-question" required maxlength="300"></label>
+    <label>Resolution rules <textarea id="new-rules" required maxlength="2000" rows="3"></textarea></label>
+    <label>Observation cutoff (optional, local date and time) <input id="new-cutoff" type="datetime-local"></label>
+    <p>Leave the cutoff blank to set it 10 minutes after the current chain time. Trading closes at the cutoff.</p>
+    <label>Phase window in seconds <input id="new-window" type="number" value="3600" min="1" max="604800" required></label>
+    <button id="create-submit" type="submit">Register case</button>
+  </form>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <article aria-labelledby="question">
+    <p id="phase" class="eyebrow"></p><h2 id="question"></h2><p id="rules"></p>
+    <p id="deadline"></p><p id="outcome"></p>
+    <ul id="case-evidence"></ul>
+    <p id="receipt"></p>
+  </article>
+  <div class="cards">
+    <section id="llm" class="card" aria-labelledby="llm-title"><h3 id="llm-title">Layer 1 · LLM proposal</h3><div id="llm-body"></div></section>
+    <section id="dispute" class="card" aria-labelledby="dispute-title"><h3 id="dispute-title">Dispute</h3><div id="dispute-body"></div></section>
+  </div>
+  <section id="jury" class="card" aria-labelledby="jury-title"><h3 id="jury-title">Layer 2 · Juror panels</h3>
+    <p id="jury-note"></p><div id="panels" class="panels"></div></section>
+  <section id="market" class="card" aria-labelledby="market-title"><h3 id="market-title">Market pools</h3><div id="market-body"></div></section>
+  <form id="actions" hidden>
+    <h3 id="action-title"></h3>
+    <p id="action-hint"></p>
+    <label id="amount-field">Amount in ETH <input id="amount" type="number" min="0.001" step="any" value="1"></label>
+    <label id="vote-field">Vote <select id="vote"><option value="1">Yes</option><option value="2">No</option><option value="0">Unresolved (abstain)</option></select></label>
+    <label id="source-field">Counter evidence URL or label <input id="source" maxlength="300"></label>
+    <label id="file-field">Counter evidence file <input id="file" type="file"></label>
+    <div id="buttons" class="buttons"></div>
+  </form>
+  <section id="comparison" hidden><h2>Comparison across sample cases 1 to 5</h2>
+    <p>Five fictional cases with known answers. The UMA style row sends the same disputed and escalated cases to a token vote, simulated by the demo script: the whale group controls 66% of all staked UMA; an answer needs 65% of all staked UMA. The whale group votes its market position.</p>
+    <table><thead><tr><th>Decision rule</th><th>Correct</th><th>Incorrect</th><th>Unresolved</th></tr></thead><tbody id="metrics"></tbody></table>
+    <h3>Per case</h3>
+    <div class="scroll"><table><thead><tr><th>Case</th><th>Truth</th><th>LLM layer</th><th>Dispute</th><th>Jurors P1 / P2 (Yes:No)</th><th>Two layers</th><th>UMA style</th></tr></thead><tbody id="case-rows"></tbody></table></div>
+  </section>
+</main>
+<script type="module" src="./app.js"></script>
+</html>

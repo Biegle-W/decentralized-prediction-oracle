@@ -1,0 +1,26 @@
+{
+  "name": "decentralized-prediction-oracle",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=25"
+  },
+  "scripts": {
+    "build": "forge build",
+    "test:contracts": "forge test --offline",
+    "demo": "node demo.mjs",
+    "serve": "python3 -m http.server 8000 --bind 127.0.0.1 --directory web",
+    "resolve": "node resolver/resolve.mjs",
+    "evidence-api": "node resolver/evidence-api.mjs",
+    "resolver-endpoint": "node resolver/endpoint.mjs",
+    "test:resolver": "node --test resolver/test/",
+    "test:browser": "node test/browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  }
+}

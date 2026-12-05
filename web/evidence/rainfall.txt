@@ -1,0 +1,5 @@
+FICTIONAL DEMO EVIDENCE
+Regional Weather Service daily station report, 20 November 2026
+Station West: 31 mm (verified; automatic gauge feed also 31 mm).
+Station North: 29 mm (verified; automatic gauge feed also 29 mm).
+Both readings meet the 25 mm threshold.

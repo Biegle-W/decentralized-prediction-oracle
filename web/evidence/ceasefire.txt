@@ -1,0 +1,8 @@
+FICTIONAL DEMO EVIDENCE: Northern Corridor, late November 2026
+Outlet headline: "Ceasefire takes hold in the Northern Corridor."
+  Body: officials described the arrangement as a 72-hour humanitarian pause while talks continue.
+Outlet headline: "Guns fall silent as Northern Corridor ceasefire begins."
+  Body: negotiators are expected to meet next week; no document has been released.
+Official (ministry): "Ministry confirms 72-hour humanitarian pause in the Northern Corridor."
+  Body: negotiations toward a ceasefire agreement will continue. No agreement has been signed.
+The rules count only a signed, written ceasefire agreement. Pauses and talks do not count.

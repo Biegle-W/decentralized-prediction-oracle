@@ -1,0 +1,7 @@
+FICTIONAL DEMO EVIDENCE: Harbor Bridge reopening, late November 2026
+Official (port authority): "Harbor Bridge reopened to general traffic" at 05:00 on 30 November.
+Official (city transport department): "Harbor Bridge reopening postponed to 3 December";
+  the bridge will stay closed to general traffic until 3 December.
+Coast Daily, a commuter blog and a drivers' forum (dashcam video) report traffic crossing the bridge on 30 November.
+Metro Ledger reports that the port authority and the city disagree over the bridge's status.
+The two official sources conflict. The offline stub leans Yes with confidence 60 (below 70), so the case is escalated to the jurors.
