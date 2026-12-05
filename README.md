@@ -352,7 +352,7 @@ A juror's identity commitment on the chain is `keccak256(abi.encode(keccak256(no
 
 ## Division of work
 
-- **Bruce Chen Wang** wrote all of the code: the contracts, the resolver harness and MCP server, the web app, the Python jury ledger (`ledger/`), the demo script and the tests.
+- **Bruce Chen Wang** wrote the code for the contracts, the resolver harness and MCP server, the web app, the Python jury ledger (`ledger/`), the demo script and the tests.
 - **Huiqing Zhang** carried out the research on Polymarket, UMA, identity and LLM resolvers, wrote the report and prepared the presentation.
 
 ## License note
