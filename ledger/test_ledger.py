@@ -539,6 +539,21 @@ class IndependentChecksTests(unittest.TestCase):
         self.assertEqual(ev['checks']['votes']['status'], 'mismatch')
         self.assertFalse(ev['agrees'])
 
+        # A reveal whose salt is not in the transaction data cannot be verified,
+        # so the check must not claim ok.
+        eth2 = FakeEth()
+        setup_jurors(eth2)
+        play_disputed_case(eth2)
+        bc2 = Blockchain(LINK, eth2)
+        mirror_all(bc2, eth2)
+        state = bc2.state()
+        self.assertEqual(state.evaluate_case('1', eth2)['checks']['votes']['status'], 'ok')
+        reveal = next(step for step in state.cases['1']['steps'] if step['event'] == 'VoteRevealed')
+        reveal['extra'].pop('salt')
+        votes = state.evaluate_case('1', eth2)['checks']['votes']
+        self.assertEqual(votes['status'], 'not checked')
+        self.assertIn('lack the sealed vote or salt', votes['reason'])
+
     def test_result_all_reasons_and_disagreement(self):
         eth = FakeEth()
         setup_jurors(eth)

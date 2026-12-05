@@ -741,6 +741,14 @@ class State:
 
         if case['contract_result'] is None and len(revealed) < len(committed):
             return {'status': 'pending', 'reason': f'{len(revealed)} of {len(committed)} commits revealed'}
+        if seals_checked < len(revealed):
+            # A vote sent through another contract leaves no sealed vote or salt in the
+            # transaction data, so the seal cannot be recomputed here.
+            missing = len(revealed) - seals_checked
+            return {
+                'status': 'not checked',
+                'reason': f'{missing} of {len(revealed)} reveals lack the sealed vote or salt needed to verify them',
+            }
         return {
             'status': 'ok',
             'reason': f'{len(revealed)} reveals checked ({seals_checked} seals verified)',

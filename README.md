@@ -369,13 +369,14 @@ A juror's identity commitment on the chain is `keccak256(abi.encode(keccak256(no
 - **Short phase windows:** a case window shorter than about two blocks leaves no time to draw a jury, so a dispute then keeps the LLM answer. The demo uses long windows.
 - **One dispute per case:** only the first dispute is accepted, so the first disputer's evidence is the only evidence recorded for the case.
 - **Shared allowlist:** the resolver uses one network allowlist for both the evidence steps and the LLM call, so either part may reach any approved host.
+- **Ledger storage:** a node keeps its chain in memory. After a restart it mirrors the contract events again from Ethereum, but a node with no peer loses the archived transcripts and evidence files, which have to be posted again. A vote sent through another contract leaves no sealed vote or salt in the transaction data, so the ledger reports that vote check as not checked.
 - **Archived transcripts:** the jury ledger keeps the first transcript archived for a case and refuses later copies. Fields outside the hashed core, such as the report URI, are stored as sent.
 - **Other known limits of this prototype:** if nobody clicks **Draw jury** within one phase window, the case settles with no votes (a disputed case keeps the LLM answer and the bond is lost; an escalated case ends Unresolved); a winner whose address refuses ETH cannot be paid to a different address; the registry trusts that it was linked to the right market at deployment; and a signed proposal from an old local chain could match a new one after the chain is reset, because the signature covers the case number but not the question text.
 
 ## Division of work
 
 - **Bruce Chen Wang** wrote the code for the contracts, the resolver harness and MCP server, the web app, the Python jury ledger (`ledger/`), the demo script and the tests.
-- **Huiqing Zhang** carried out the research on Polymarket, UMA, identity and LLM resolvers, wrote the report and prepared the presentation.
+- **Huiqing Zhang** carried out the research on Polymarket, UMA, identity and LLM resolvers, wrote the report and prepared the presentation. He also reviewed the code and hardened the ledger node and the web app.
 
 ## License note
 
