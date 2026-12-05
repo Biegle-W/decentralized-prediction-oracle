@@ -378,6 +378,10 @@ A juror's identity commitment on the chain is `keccak256(abi.encode(keccak256(no
 - **Bruce Chen Wang** wrote the code for the contracts, the resolver harness and MCP server, the web app, the Python jury ledger (`ledger/`), the demo script and the tests.
 - **Huiqing Zhang** carried out the research on Polymarket, UMA, identity and LLM resolvers, wrote the report and prepared the presentation. He also reviewed the code and hardened the ledger node and the web app.
 
+## Repository history
+
+This public repository is the release copy of the project. The work was done in two earlier private repositories, a development repository and a staging repository, with commits from 4 December 2026. On 5 December 2026 the code was brought over from them into this repository in a few large commits, one per part of the system, which is why most commits here carry that date. Later changes were made here directly, through commits, branches and pull requests.
+
 ## License note
 
 `web/vendor/ethers.min.js` is ethers 6.15.0, included unchanged with its license in `web/vendor/LICENSE.md`.
