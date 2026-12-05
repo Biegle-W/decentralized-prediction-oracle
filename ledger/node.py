@@ -15,7 +15,7 @@ import os
 import re
 import threading
 from argparse import ArgumentParser
-from time import sleep, time
+from time import time
 
 import requests
 from flask import Flask, Response, jsonify, render_template, request

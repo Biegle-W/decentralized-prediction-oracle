@@ -2,8 +2,8 @@
 
 MITS6900G final project by Bruce Chen Wang and Huiqing Zhang.
 
-- Report: [docs/Final-Project-Report.pdf](docs/Final-Project-Report.pdf)
-- Presentation slides: [docs/Presentation-Slides.pdf](docs/Presentation-Slides.pdf)
+- Report: [report/Final-Project-Report.pdf](report/Final-Project-Report.pdf) (source: `report/report.tex`)
+- Presentation slides: [presentation/Presentation-Slides.pdf](presentation/Presentation-Slides.pdf) (source: `presentation/deck.html`)
 
 ## Overview
 
@@ -207,7 +207,7 @@ Case 6 ("Did Station North record at least 25 mm of rain on 20 November 2026?") 
     ```
 
     It prints `200000000000000000 [2e17]` (0.2 ETH). Select **Trader 2** (losing No side): there is no **Claim** button. Select **Trader 1** and click **Claim**; **Market pools** shows **Claimed** 3 ETH, the whole 2 + 1 ETH pool.
-13. **Optional: a new case.** As **Organizer**, click **New case**, copy the **Question** and **Resolution rules** exactly from `resolver/specs/case-1.json` (Question: `Did Station West record at least 25 mm of rain on 20 November 2026?`; Resolution rules: `Resolve YES if the official daily report for Station West shows 25 mm or more of rain on 20 November 2026, otherwise NO. Fictional demo case.`), leave **Observation cutoff (optional, local date and time)** blank (the cutoff is then 10 minutes after the current chain time), set **Phase window in seconds** (for example `3600`), and click **Register case**. The page switches to the new case (case 7 on a fresh chain) in **Before cutoff · market open**. Move past the cutoff with `cast rpc evm_increaseTime 601 && cast rpc evm_mine` and click **Refresh**. Cases you create have no built in evidence plan, so run the resolver CLI with the plan written for that same question: `node resolver/resolve.mjs --case 7 --spec resolver/specs/case-1.json --offline`. The resolver refuses a plan whose question or rules differ from the case. Then click **Refresh**. For a 3600 second window, advance time with `cast rpc evm_increaseTime 3601 && cast rpc evm_mine`.
+13. **Optional: a new case.** As **Organizer**, click **New case**, copy the **Question** and **Resolution rules** exactly from `resolver/specs/case-1.json` (Question: `Did Station West record at least 25 mm of rain on 20 November 2026?`; Resolution rules: `Resolve YES if the official daily report for Station West shows 25 mm or more of rain on 20 November 2026, otherwise NO. Fictional demo case.`), leave **Observation cutoff (optional, local date and time, counted from now)** blank (the cutoff is then 10 minutes after the current chain time), set **Phase window in seconds** (for example `3600`), and click **Register case**. The page switches to the new case (case 7 on a fresh chain) in **Before cutoff · market open**. Move past the cutoff with `cast rpc evm_increaseTime 601 && cast rpc evm_mine` and click **Refresh**. Cases you create have no built in evidence plan, so run the resolver CLI with the plan written for that same question: `node resolver/resolve.mjs --case 7 --spec resolver/specs/case-1.json --offline`. The resolver refuses a plan whose question or rules differ from the case. Then click **Refresh**. For a 3600 second window, advance time with `cast rpc evm_increaseTime 3601 && cast rpc evm_mine`.
 
 If a juror's commit fails and the juror then picks a different vote, the app replaces the saved vote and salt before trying again, so the later reveal always matches what is on the chain.
 
@@ -232,7 +232,7 @@ The `ledger/` folder is a proof of work blockchain of our own, built from the co
 cd ledger
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python -m unittest -v                                          # 21 tests (no network needed)
+python -m unittest -v                                          # 21 tests (no network needed; one reads resolver/out/case-2.json and is skipped until node demo.mjs has run)
 python node.py --port 5001 --config ../web/config.json         # node 1 with explorer at http://127.0.0.1:5001
 python check.py --node http://127.0.0.1:5001 --wait 60         # waits for sync and checks every case
 python node.py --port 5002 --config ../web/config.json --no-follow   # optional second node for consensus
@@ -332,7 +332,8 @@ resolver/             Layer 1: the LLM resolver
 web/                  browser app (index.html, app.js, styles.css), counter evidence files, included ethers library
 ledger/               linked Python blockchain (node.py, ledger.py, eth.py, wallet.py, check.py, templates/, test_ledger.py)
 demo.mjs              deploys the contracts, plays cases 1 to 5, checks the results, opens case 6, syncs with the jury ledger
-docs/                 report and presentation slides (PDF)
+report/               the report: Final-Project-Report.pdf and its LaTeX source (report.tex, two figures)
+presentation/         the slides: Presentation-Slides.pdf and their HTML source (deck.html, assets/)
 ```
 
 Generated files (`out/`, `cache/`, `web/config.json`, `resolver/out/`, `ledger/data/`) are ignored by git.

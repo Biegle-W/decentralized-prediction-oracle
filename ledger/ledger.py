@@ -64,7 +64,6 @@ TRANSCRIPT_NON_CORE_KEYS = frozenset({
 })
 
 BLOCK_KEYS = frozenset({'block_number', 'timestamp', 'transactions', 'nonce', 'previous_hash'})
-LINK_KEYS = frozenset({'chain_id', 'instance', 'registry', 'oracle', 'market'})
 EVENT_DATA_KEYS = frozenset({
     'contract', 'event', 'eth_block', 'eth_block_hash', 'tx_hash', 'log_index', 'args', 'extra',
 })
@@ -163,16 +162,6 @@ def _import_public_key(key_hex):
     if key.has_private():
         raise ValueError('Private key not allowed as sender')
     return key
-
-
-def is_public_key(key_hex):
-    try:
-        if not isinstance(key_hex, str):
-            return False
-        _import_public_key(key_hex)
-        return True
-    except (ValueError, TypeError, IndexError, binascii.Error):
-        return False
 
 
 def tx_body(tx_type, sender_public_key, data):

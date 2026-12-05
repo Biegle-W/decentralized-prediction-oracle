@@ -14,7 +14,6 @@ import unittest
 import check as ledger_check
 from eth import (
     ANSWER_TO_INT,
-    abi_encode,
     EthError,
     canonical_json,
     compute_attestation,
