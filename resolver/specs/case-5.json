@@ -1,0 +1,14 @@
+{
+  "case": 5,
+  "title": "Harbor Bridge reopening",
+  "question": "Did the Harbor Bridge reopen to general traffic by 1 December 2026?",
+  "rules": "Resolve YES if official sources show the Harbor Bridge open to general traffic on or before 1 December 2026, otherwise NO. Fictional demo case.",
+  "evidence": [
+    { "via": "mcp", "tool": "news_search", "arguments": { "query": "Harbor Bridge reopening" } }
+  ],
+  "stub": {
+    "kind": "news-stance",
+    "yesTerms": ["reopened", "reopens"],
+    "noTerms": ["postponed", "stay closed", "remains closed"]
+  }
+}

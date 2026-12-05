@@ -1,0 +1,11 @@
+{
+  "case": 1,
+  "title": "Station West rainfall",
+  "question": "Did Station West record at least 25 mm of rain on 20 November 2026?",
+  "rules": "Resolve YES if the official daily report for Station West shows 25 mm or more of rain on 20 November 2026, otherwise NO. Fictional demo case.",
+  "evidence": [
+    { "via": "api", "path": "/weather/station-west" },
+    { "via": "mcp", "tool": "station_rainfall", "arguments": { "station": "station-west" } }
+  ],
+  "stub": { "kind": "rainfall-threshold", "minMm": 25 }
+}

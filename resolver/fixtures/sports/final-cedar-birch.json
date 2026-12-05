@@ -1,0 +1,19 @@
+{
+  "fictional": true,
+  "match": "final-cedar-birch",
+  "competition": "Valley Cup final (fictional)",
+  "date": "2026-11-22",
+  "officialScoreSheet": {
+    "publisher": "Valley Cup league office score sheet (fictional)",
+    "status": "final",
+    "home": { "team": "Cedar", "score": 3 },
+    "away": { "team": "Birch", "score": 1 }
+  },
+  "wireReport": {
+    "publisher": "Valley Sports Wire match report (fictional)",
+    "status": "final",
+    "home": { "team": "Cedar", "score": 3 },
+    "away": { "team": "Birch", "score": 1 },
+    "summary": "Team Cedar beat Team Birch 3-1 to win the Valley Cup final."
+  }
+}

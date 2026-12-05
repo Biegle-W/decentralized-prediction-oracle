@@ -1,0 +1,14 @@
+{
+  "case": 3,
+  "title": "Northern Corridor ceasefire",
+  "question": "Was a formal ceasefire agreement signed in the Northern Corridor conflict by 30 November 2026?",
+  "rules": "Resolve YES only if the parties signed a written ceasefire agreement by 30 November 2026. Announced pauses, truces or talks do not count. Fictional demo case.",
+  "evidence": [
+    { "via": "mcp", "tool": "news_search", "arguments": { "query": "Northern Corridor ceasefire" } }
+  ],
+  "stub": {
+    "kind": "news-stance",
+    "yesTerms": ["ceasefire", "agreement signed"],
+    "noTerms": ["humanitarian pause", "no agreement", "not been signed"]
+  }
+}

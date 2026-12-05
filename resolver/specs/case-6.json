@@ -1,0 +1,11 @@
+{
+  "case": 6,
+  "title": "Station North rainfall (open live-demo case)",
+  "question": "Did Station North record at least 25 mm of rain on 20 November 2026?",
+  "rules": "Resolve YES if the official daily report for Station North shows 25 mm or more of rain on 20 November 2026, otherwise NO. Fictional demo case.",
+  "evidence": [
+    { "via": "api", "path": "/weather/station-north" },
+    { "via": "mcp", "tool": "station_rainfall", "arguments": { "station": "station-north" } }
+  ],
+  "stub": { "kind": "rainfall-threshold", "minMm": 25 }
+}

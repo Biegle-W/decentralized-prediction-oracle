@@ -1,0 +1,17 @@
+{
+  "fictional": true,
+  "station": "station-west",
+  "name": "Station West",
+  "date": "2026-11-20",
+  "unit": "mm",
+  "officialReport": {
+    "publisher": "Regional Weather Service daily station report (fictional)",
+    "rainfallMm": 31,
+    "quality": "verified"
+  },
+  "gaugeFeed": {
+    "publisher": "Station West automatic gauge feed (fictional)",
+    "rainfallMm": 31,
+    "hourlyReadings": 24
+  }
+}

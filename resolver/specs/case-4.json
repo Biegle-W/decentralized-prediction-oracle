@@ -1,0 +1,14 @@
+{
+  "case": 4,
+  "title": "Riverton transit levy",
+  "question": "Did the Riverton city council pass the transit levy measure by 25 November 2026?",
+  "rules": "Resolve YES only if the council adopted the transit levy by a recorded vote by 25 November 2026. Tabling or deferring the measure is NO. Fictional demo case.",
+  "evidence": [
+    { "via": "mcp", "tool": "news_search", "arguments": { "query": "Riverton transit levy" } }
+  ],
+  "stub": {
+    "kind": "news-stance",
+    "yesTerms": ["passes", "passed", "approved", "adopted"],
+    "noTerms": ["tabled", "table", "deferred", "rejected"]
+  }
+}

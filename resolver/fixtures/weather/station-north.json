@@ -1,0 +1,17 @@
+{
+  "fictional": true,
+  "station": "station-north",
+  "name": "Station North",
+  "date": "2026-11-20",
+  "unit": "mm",
+  "officialReport": {
+    "publisher": "Regional Weather Service daily station report (fictional)",
+    "rainfallMm": 29,
+    "quality": "verified"
+  },
+  "gaugeFeed": {
+    "publisher": "Station North automatic gauge feed (fictional)",
+    "rainfallMm": 29,
+    "hourlyReadings": 24
+  }
+}

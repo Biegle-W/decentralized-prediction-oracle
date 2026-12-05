@@ -1,0 +1,11 @@
+{
+  "case": 2,
+  "title": "Valley Cup final",
+  "question": "Did Team Cedar win the Valley Cup final against Team Birch on 22 November 2026?",
+  "rules": "Resolve YES if the official final score shows Team Cedar scoring more goals than Team Birch, otherwise NO. Fictional demo case.",
+  "evidence": [
+    { "via": "api", "path": "/sports/final-cedar-birch" },
+    { "via": "mcp", "tool": "match_result", "arguments": { "match": "final-cedar-birch" } }
+  ],
+  "stub": { "kind": "match-winner", "team": "Cedar" }
+}
