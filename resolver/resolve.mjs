@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startEvidenceApi } from './evidence-api.mjs';
-import { DEFAULT_EVIDENCE_API_URL, assertPlanMatchesCase, createSafeFetch, loadOracleConfig, readCaseFromChain, resolveCase, submit } from './harness.mjs';
+import { DEFAULT_EVIDENCE_API_URL, archiveTranscript, assertPlanMatchesCase, createSafeFetch, loadOracleConfig, readCaseFromChain, resolveCase, submit } from './harness.mjs';
 
 const RESOLVER_DIR = fileURLToPath(new URL('.', import.meta.url));
 
@@ -96,6 +96,7 @@ try {
   );
   if (result.fallbackReason) note(`Using ${result.modelId}: ${result.fallbackReason}`);
   const tx = dryRun ? null : await submit(result, { oracle, rpcUrl });
+  if (tx) await archiveTranscript(result, oracle, { warn: note });
   console.log(JSON.stringify({ ...result, dryRun, tx }, null, 2));
 } catch (error) {
   note(error.shortMessage ?? error.message);

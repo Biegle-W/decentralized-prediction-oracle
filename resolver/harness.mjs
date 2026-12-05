@@ -532,15 +532,60 @@ const ORACLE_ABI_FALLBACK = [
   'function proposeLLM(uint256 id, uint8 answer, uint8 confidence, bytes32 evidenceDigest, bytes32 attestation, string modelId, string reportURI, bytes signature)',
 ];
 
-// Reads the oracle address, ABI and RPC URL from web/config.json. Only the config
-// written by demo.mjs ({ version: 1, contracts: { oracle: { address, abi } } }) is
-// accepted; anything else (such as a config from a different build) gives null.
+// Reads the oracle address, ABI, RPC URL, deployment instance and optional ledger URL
+// from web/config.json. Only the config written by demo.mjs ({ version: 1, contracts:
+// { oracle: { address, abi } } }) is accepted; anything else gives null.
 export function loadOracleConfig(path = join(REPO_ROOT, 'web', 'config.json')) {
   if (!existsSync(path)) return null;
   const config = JSON.parse(readFileSync(path, 'utf8'));
   if (config.version !== 1 || !config.contracts?.oracle?.address) return null;
   const { address, abi } = config.contracts.oracle;
-  return { address, abi: abi ?? ORACLE_ABI_FALLBACK, rpc: config.rpc ?? DEFAULT_RPC_URL };
+  return {
+    address,
+    abi: abi ?? ORACLE_ABI_FALLBACK,
+    rpc: config.rpc ?? DEFAULT_RPC_URL,
+    instance: typeof config.instance === 'string' && config.instance ? config.instance : null,
+    ledger: typeof config.ledger === 'string' && config.ledger ? config.ledger : null,
+  };
+}
+
+// Posts a saved LLM transcript to the optional local jury ledger node (/documents/new).
+// Warns via `warn` and never throws, so an offline or busy ledger never fails a proposal.
+export async function archiveTranscript(result, oracle, { fetchImpl, warn = (msg) => console.error(`[resolver] ${msg}`), timeoutMs = 5000 } = {}) {
+  if (!oracle?.ledger || !oracle?.instance || !result?.transcriptFile) return { ok: false, skipped: true };
+  try {
+    const parsed = new URL(oracle.ledger);
+    if (!['http:', 'https:'].includes(parsed.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+      warn(`Skipped ledger archive: ledger URL must be local (${parsed.origin})`);
+      return { ok: false, error: 'Ledger URL must be local' };
+    }
+    const content = readFileSync(result.transcriptFile, 'utf8');
+    const url = new URL('/documents/new', parsed).href;
+    const doFetch = fetchImpl ?? createSafeFetch([parsed.origin], { timeoutMs });
+    const response = await doFetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        instance: oracle.instance,
+        case_id: String(result.caseId),
+        kind: 'llm_transcript',
+        content,
+      }),
+      timeoutMs,
+    });
+    if (response.status === 201 || response.status === 202) return { ok: true, status: response.status };
+    let detail = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.message) detail = `${detail}: ${body.message}`;
+    } catch { /* keep HTTP status */ }
+    warn(`Could not archive case ${result.caseId} transcript on the jury ledger (${detail})`);
+    return { ok: false, status: response.status, error: detail };
+  } catch (error) {
+    const detail = error?.cause?.code ?? error?.message ?? 'unknown error';
+    warn(`Could not archive case ${result.caseId} transcript on the jury ledger (${detail})`);
+    return { ok: false, error: detail };
+  }
 }
 
 // The resolver only talks to a local chain node (the allowlist's "local RPC"). The

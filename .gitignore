@@ -7,6 +7,8 @@ web/config.json
 node_modules/
 resolver/out/
 
-# jury ledger demo wallets (made by python demo.py)
-ledger/keys.json
+# jury ledger node wallets (made by node.py)
+ledger/data/
 ledger/__pycache__/
+ledger/.venv/
+.venv/

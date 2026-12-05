@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startEvidenceApi } from './evidence-api.mjs';
-import { OUT_DIR, assertPlanMatchesCase, loadOracleConfig, readCaseFromChain, resolveCase, submit } from './harness.mjs';
+import { OUT_DIR, archiveTranscript, assertPlanMatchesCase, loadOracleConfig, readCaseFromChain, resolveCase, submit } from './harness.mjs';
 
 export const DEFAULT_RESOLVER_ENDPOINT_PORT = 8601;
 const SPECS_DIR = fileURLToPath(new URL('./specs/', import.meta.url));
@@ -105,6 +105,7 @@ export async function startResolverEndpoint({
       { offline, env, evidenceApiUrl: evidenceApi.url, rpcUrl: rpc },
     );
     const tx = await submit(result, { oracle, rpcUrl: rpc });
+    await archiveTranscript(result, oracle, { warn: (message) => console.error(`[resolver-endpoint] ${message}`) });
     const { transcriptFile, ...summary } = result; // the absolute path stays on this machine
     return { ...summary, tx };
   }

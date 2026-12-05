@@ -2,54 +2,186 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jury ledger</title>
 <style>
   body { font: 15px/1.45 -apple-system, Helvetica, Arial, sans-serif; margin: 0; background: #f3f7f8; color: #13212f; }
-  main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 60px; }
+  main { max-width: 1140px; margin: 0 auto; padding: 28px 24px 60px; }
   .kicker { font: 700 11px/1 Helvetica; letter-spacing: .12em; color: #0b6f62; }
-  h1 { font-size: 34px; margin: 6px 0 4px; letter-spacing: -.02em; }
-  p.lead { color: #4a5a68; margin: 0 0 18px; max-width: 820px; }
+  h1 { font-size: 32px; margin: 6px 0 4px; letter-spacing: -.02em; }
+  p.lead { color: #4a5a68; margin: 0 0 18px; max-width: 860px; }
   .card { background: #fff; border: 1px solid #dfe7ec; border-radius: 12px; padding: 16px 18px; margin: 14px 0; }
   h2 { font-size: 17px; margin: 0 0 10px; }
   button { background: #0f6b5c; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #e6eff2; color: #13212f; font-size: 12px; padding: 4px 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #edf1f4; vertical-align: top; }
   code { font: 12px Menlo, monospace; }
-  .ok { color: #0b6f62; font-weight: 700; } .bad { color: #b3261e; font-weight: 700; }
+  .ok { color: #0b6f62; font-weight: 700; }
+  .bad { color: #b3261e; font-weight: 700; }
+  .muted { color: #5c6e7e; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #edf3f5; margin: 2px 4px 2px 0; }
+  .pill.ok { background: #e3f5f1; color: #0b6f62; }
+  .pill.bad { background: #fdecea; color: #b3261e; }
+  .case-box { padding: 10px 0; border-bottom: 1px solid #e6edf2; }
+  .case-box:last-child { border-bottom: 0; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; font-size: 13px; color: #0f6b5c; font-weight: 600; }
+  dl.link-grid { display: grid; grid-template-columns: 120px 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+  dl.link-grid dt { color: #5c6e7e; font-weight: 600; }
+  dl.link-grid dd { margin: 0; word-break: break-all; }
 </style>
 </head>
 <body>
 <main>
   <div class="kicker">MITS6900G · JURY LEDGER</div>
   <h1>Jury ledger node</h1>
-  <p class="lead">A small proof of work blockchain for Layer 2. Every juror registration, opened case, sealed vote and revealed vote is a signed transaction in a block. Each block stores the hash of the block before it, so changing any old record breaks the chain.</p>
+  <p class="lead">A proof of work blockchain linked to the Ethereum oracle contracts. Every contract event is mirrored in order and checked against Ethereum JSON-RPC, every jury draw, sealed vote, outcome, bond and payout is recomputed independently in Python, and off-chain LLM transcripts and dispute evidence files are archived against their on-chain hashes.</p>
   <div class="card row">
     <button id="mine">Mine block</button>
     <button id="resolve">Resolve with other nodes</button>
     <button id="refresh">Refresh</button>
-    <span id="status"></span>
+    <span id="status">Loading...</span>
   </div>
-  <div class="card"><h2>Cases</h2><div id="cases"></div></div>
-  <div class="card"><h2>Pending transactions</h2><div id="pending"></div></div>
+  <div class="card"><h2>Linked deployment</h2><div id="link">Waiting for config...</div></div>
+  <div class="card"><h2>Cases</h2><div id="cases">No cases yet</div></div>
+  <div class="card"><h2>Pending transactions</h2><div id="pending">None</div></div>
   <div class="card"><h2>Blocks</h2><div id="chain"></div></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const esc = v => String(v).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
-const short = s => s.length > 16 ? s.slice(0, 8) + '…' + s.slice(-6) : s;
-async function load() {
-  const [c, t, k] = await Promise.all(['/chain', '/transactions/get', '/cases'].map(u => fetch(u).then(r => r.json())));
-  $('status').innerHTML = `Chain length ${c.length} · ` + (c.valid ? '<span class="ok">chain valid</span>' : '<span class="bad">chain INVALID</span>') + ` · ${k.jurors} registered jurors`;
-  $('chain').innerHTML = '<table><tr><th>Block</th><th>Transactions</th><th>Nonce</th><th>Previous hash</th><th>Block hash</th></tr>' +
-    c.chain.map((b, i) => `<tr><td>${esc(b.block_number)}</td><td>${esc(b.transactions.map(x => x.body.type).join(', ') || 'genesis')}</td><td>${esc(b.nonce)}</td><td><code>${esc(short(b.previous_hash))}</code></td><td><code>${esc(short(c.hashes[i]))}</code></td></tr>`).reverse().join('') + '</table>';
-  $('pending').innerHTML = t.transactions.length ? t.transactions.map(x => `<div><code>${esc(x.body.type)}</code> ${esc(JSON.stringify(x.body.data).slice(0, 120))}</div>`).join('') : 'None';
-  $('cases').innerHTML = Object.entries(k.cases).map(([id, c]) => `<div><b>${esc(id)}</b>: ${esc(c.question)}<br>LLM answer: ${esc(c.llm_answer)} · sealed votes ${c.commits} · revealed ${c.reveals}` +
-    (c.result && c.result.final ? `<br>Panel 1: ${esc(JSON.stringify(c.result.panels[0]))} · Panel 2: ${esc(JSON.stringify(c.result.panels[1]))}<br><b>Result: ${esc(c.result.outcome)}</b> (${esc(c.result.reason)})`
-      : c.result ? `<br>${esc(c.result.reason)}` : '') + '</div>').join('<hr>') || 'No cases yet';
+const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
+const short = s => {
+  const str = String(s ?? '');
+  return str.length > 18 ? str.slice(0, 10) + '...' + str.slice(-6) : str;
+};
+
+async function sha256Short(text) {
+  if (!text || text === 'The Blockchain') return text || '';
+  if (window.crypto && window.crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 10);
+  }
+  return text.slice(0, 10);
 }
-$('mine').onclick = async () => { const r = await fetch('/mine').then(r => r.json()); $('status').textContent = `Mined block ${r.block_number}, nonce ${r.nonce}, hash ${short(r.hash)}`; setTimeout(load, 400); };
-$('resolve').onclick = async () => { const r = await fetch('/nodes/resolve').then(r => r.json()); $('status').textContent = r.message; setTimeout(load, 400); };
+
+function checkClass(status) {
+  if (status === 'ok') return 'ok';
+  if (status === 'mismatch') return 'bad';
+  return 'muted';
+}
+
+function renderStepsTable(steps) {
+  if (!steps || !steps.length) return '<span class="muted">No steps</span>';
+  return '<table><tr><th>Ledger block</th><th>Eth block</th><th>Event</th><th>Tx</th><th>Details</th></tr>' +
+    steps.map(s => {
+      const detail = Object.entries(s.args || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.length + ' jurors' : short(v)}`).join(', ');
+      return `<tr><td>#${esc(s.ledger_block)}</td><td>${esc(s.eth_block)}:${esc(s.log_index)}</td>` +
+        `<td><code>${esc(s.event)}</code></td><td><code>${esc(short(s.tx_hash))}</code></td><td><code>${esc(detail)}</code></td></tr>`;
+    }).join('') + '</table>';
+}
+
+function renderTxLabel(tx, fp) {
+  const t = tx.body.type;
+  if (t === 'reward') return 'reward';
+  if (t === 'event') return `${tx.body.data.event} (relayer ${fp})`;
+  if (t === 'document') return `doc:${tx.body.data.kind}#${tx.body.data.case_id} (relayer ${fp})`;
+  return t;
+}
+
+async function load() {
+  const [st, c, t, k] = await Promise.all(
+    ['/status', '/chain', '/transactions/get', '/cases'].map(u => fetch(u).then(r => r.json()))
+  );
+
+  const syncBadge = st.synced ? '<span class="ok">synced</span>' : '<span class="muted">syncing</span>';
+  const validBadge = c.valid ? '<span class="ok">chain valid</span>' : '<span class="bad">chain INVALID</span>';
+  const posText = st.mirrored ? `eth block ${esc(st.mirrored.eth_block)}:${esc(st.mirrored.log_index)}` : 'none';
+  const headText = st.eth_head !== null && st.eth_head !== undefined ? esc(st.eth_head) : 'offline';
+  $('status').innerHTML = `${syncBadge} · Chain length ${esc(c.length)} · ${validBadge} · ` +
+    `Eth head ${headText} · Mirrored ${posText} · ${esc(k.jurors)} jurors · ${esc(st.waiting_documents)} waiting docs`;
+
+  if (st.link) {
+    $('link').innerHTML = `<dl class="link-grid">` +
+      `<dt>Chain ID</dt><dd><code>${esc(st.link.chain_id)}</code></dd>` +
+      `<dt>Instance</dt><dd><code>${esc(st.link.instance)}</code></dd>` +
+      `<dt>JurorRegistry</dt><dd><code>${esc(st.link.registry)}</code></dd>` +
+      `<dt>EventOracle</dt><dd><code>${esc(st.link.oracle)}</code></dd>` +
+      `<dt>PredictionMarket</dt><dd><code>${esc(st.link.market)}</code></dd>` +
+      `</dl>`;
+  } else {
+    $('link').textContent = 'Waiting for web/config.json...';
+  }
+
+  const caseIds = Object.keys(k.cases || {}).sort((a, b) => Number(a) - Number(b));
+  const details = await Promise.all(caseIds.map(id => fetch(`/cases/${encodeURIComponent(id)}`).then(r => r.json())));
+  if (!details.length) {
+    $('cases').textContent = 'No cases yet';
+  } else {
+    $('cases').innerHTML = details.map(d => {
+      const agreesBadge = d.agrees ? '<span class="pill ok">agrees with contract</span>' : '<span class="pill bad">MISMATCH</span>';
+      const checkPills = ['draw', 'votes', 'result', 'bond', 'payouts'].map(name => {
+        const ch = d.checks[name] || {status: 'not checked', reason: ''};
+        return `<span class="pill ${checkClass(ch.status)}" title="${esc(ch.reason)}">${esc(name)}: ${esc(ch.status)}</span>`;
+      }).join('');
+      const docEntries = Object.entries(d.documents || {});
+      const docsHtml = docEntries.length
+        ? docEntries.map(([kind, meta]) =>
+            `<a href="/documents/${encodeURIComponent(d.id)}/${encodeURIComponent(kind)}" target="_blank" rel="noopener noreferrer">${esc(kind)}</a> ` +
+            `<span class="muted">(block #${esc(meta.ledger_block)}, sha256 ${esc(short(meta.sha256))})</span>`
+          ).join(' · ')
+        : '<span class="muted">none</span>';
+      const resultText = d.contract_result
+        ? `Contract: <b>${esc(d.contract_result.outcome)}</b> (${esc(d.contract_result.reason)}) · ` +
+          `Ledger: <b>${esc(d.ledger_result.outcome)}</b> (${esc(d.ledger_result.reason)})`
+        : '<span class="muted">Not finalized yet</span>';
+      return `<div class="case-box">` +
+        `<div><b>Case ${esc(d.id)}</b>: ${esc(d.question || '(no question decoded)')} ${agreesBadge}</div>` +
+        `<div style="margin:4px 0">${resultText}</div>` +
+        `<div>${checkPills}</div>` +
+        `<div style="margin-top:4px;font-size:13px">Documents: ${docsHtml}</div>` +
+        `<details><summary>Mirrored steps (${esc((d.steps || []).length)})</summary>${renderStepsTable(d.steps)}</details>` +
+        `</div>`;
+    }).join('');
+  }
+
+  const keyCache = new Map();
+  const fpOf = async key => {
+    if (!keyCache.has(key)) keyCache.set(key, await sha256Short(key));
+    return keyCache.get(key);
+  };
+
+  if (t.transactions && t.transactions.length) {
+    const pendingRows = await Promise.all(t.transactions.map(async x => {
+      const fp = await fpOf(x.body.sender_public_key);
+      return `<div><code>${esc(x.body.type)}</code> <span class="muted">(relayer ${esc(fp)})</span> ${esc(JSON.stringify(x.body.data).slice(0, 120))}</div>`;
+    }));
+    $('pending').innerHTML = pendingRows.join('');
+  } else {
+    $('pending').textContent = 'None';
+  }
+
+  const blockRows = await Promise.all((c.chain || []).map(async (b, i) => {
+    const labels = await Promise.all((b.transactions || []).map(async x => renderTxLabel(x, await fpOf(x.body.sender_public_key))));
+    return `<tr><td>${esc(b.block_number)}</td><td>${esc(labels.join(', ') || 'genesis')}</td>` +
+      `<td>${esc(b.nonce)}</td><td><code>${esc(short(b.previous_hash))}</code></td>` +
+      `<td><code>${esc(short(c.hashes[i]))}</code></td></tr>`;
+  }));
+  $('chain').innerHTML = '<table><tr><th>Block</th><th>Transactions</th><th>Nonce</th><th>Previous hash</th><th>Block hash</th></tr>' +
+    blockRows.reverse().join('') + '</table>';
+}
+
+$('mine').onclick = async () => {
+  const r = await fetch('/mine').then(res => res.json());
+  $('status').textContent = r.block_number ? `Mined block ${r.block_number}, nonce ${r.nonce}, hash ${short(r.hash)}` : (r.message || 'Mine failed');
+  setTimeout(load, 250);
+};
+$('resolve').onclick = async () => {
+  const r = await fetch('/nodes/resolve').then(res => res.json());
+  $('status').textContent = r.message;
+  setTimeout(load, 250);
+};
 $('refresh').onclick = load;
 load();
 </script>

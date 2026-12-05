@@ -1,10 +1,11 @@
-// Browser test for the web app. Needs a fresh `node demo.mjs` on Anvil and the web server
-// on 127.0.0.1:8000. It checks the seeded cases (LLM card, signature, bonds, juror panels,
-// comparison table), then runs the live flow on case 6 through the browser:
+// Browser test for the web app. Needs a fresh `node demo.mjs` on Anvil, the jury ledger
+// node on 127.0.0.1:5001, and the web server on 127.0.0.1:8000. It checks the seeded cases
+// (LLM card, signature, bonds, juror panels, jury ledger card, comparison table), then runs
+// the live flow on case 6 through the browser:
 // buy before the cutoff -> advance time -> LLM proposal (the local resolver endpoint,
 // in process, offline-stub-v1) -> dispute with the bond -> draw jury -> 8 juror commits ->
-// reload -> 8 reveals -> finalize (the dispute fails, the bond is forfeited) -> claim,
-// then the New case form.
+// reload -> 8 reveals -> finalize (the dispute fails, the bond is forfeited; ledger card
+// checks result and archived evidence) -> claim, then the New case form.
 // Set ORACLE_SCREENSHOT_DIR to save full-page screenshots of cases 2 and 3.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -94,6 +95,15 @@ try {
   const panels2 = await text('#panels');
   assert.ok(panels2.includes('Panel 1 · Yes 5 · No 0 · Abstain 0') && panels2.includes('Panel 2 · Yes 4 · No 1 · Abstain 0'), panels2);
   for (const juror of seeded2.panels.flat()) assert.ok(panels2.includes(`${juror.pseudonym} · revealed ${juror.vote}`), juror.pseudonym);
+  await page.locator('#ledger-body').getByText('Synced at ledger block', { exact: false }).waitFor({ timeout: 20_000 });
+  const ledger2 = await text('#ledger-body');
+  assert.match(ledger2, /Synced at ledger block \d+ · agrees with contract/);
+  for (const label of ['Draw', 'Sealed votes', 'Result', 'Bond', 'Payouts']) {
+    assert.match(ledger2, new RegExp(`${label}:\\s*ok`), ledger2);
+  }
+  assert.ok(ledger2.includes('LLM transcript') && ledger2.includes('Dispute evidence'), ledger2);
+  assert.equal(await page.locator('#ledger-body a[href$="/documents/2/llm_transcript"]').count(), 1);
+  assert.equal(await page.locator('#ledger-body a[href$="/documents/2/dispute_evidence"]').count(), 1);
   await useWallet(WHALE);
   assert.match(await text('#market-body'), /Yes pool\s+15 ETH\s+No pool\s+60 ETH\s+Your position\s+Whale trader: Yes 0 ETH · No 60 ETH/);
   assert.equal(await page.getByRole('button', { name: 'Claim', exact: true }).count(), 0, 'the losing whale has nothing to claim');
@@ -216,6 +226,19 @@ try {
   await act('Finalize');
   await page.getByText('Result: Yes · Both panels agreed', { exact: true }).waitFor();
   await page.getByText('Finalization transaction:', { exact: false }).waitFor();
+  await page.waitForFunction(() => {
+    const body = document.querySelector('#ledger-body')?.textContent ?? '';
+    return body.includes('Synced at ledger block') && /Result:\s*ok/.test(body) && body.includes('Dispute evidence');
+  }, { timeout: 20_000 });
+  const ledger6 = await text('#ledger-body');
+  assert.match(ledger6, /Synced at ledger block \d+ · agrees with contract/);
+  assert.match(ledger6, /Draw:\s*ok/);
+  assert.match(ledger6, /Sealed votes:\s*ok/);
+  assert.match(ledger6, /Result:\s*ok/);
+  assert.match(ledger6, /Bond:\s*ok/);
+  assert.ok(ledger6.includes('LLM transcript') && ledger6.includes('Dispute evidence'), ledger6);
+  assert.equal(await page.locator('#ledger-body a[href$="/documents/6/llm_transcript"]').count(), 1);
+  assert.equal(await page.locator('#ledger-body a[href$="/documents/6/dispute_evidence"]').count(), 1);
 
   // 10. The disputer's bond is forfeited to the juror fund; the winning trader claims.
   await useWallet(DISPUTER);
@@ -248,9 +271,9 @@ try {
   await page.getByRole('button', { name: 'Request LLM proposal', exact: true }).click();
   await page.getByText(`No evidence plan for case ${newId}`, { exact: false }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: comparison table; seeded cases 1 to 5 (LLM card and signature, dispute or escalation, bonds, juror panels, market); '
+  console.log('PASS: comparison table; seeded cases 1 to 5 (LLM card and signature, dispute or escalation, bonds, juror panels, market, jury ledger); '
     + `live case ${LIVE}: buy, cutoff, signed LLM proposal via the resolver endpoint, dispute with bond, draw jury, 8 commits, reload, `
-    + '8 reveals, finalize, bond forfeited, claim; New case form.');
+    + '8 reveals, finalize, jury ledger result and archived evidence, bond forfeited, claim; New case form.');
 } finally {
   await browser.close();
   await endpoint.close();

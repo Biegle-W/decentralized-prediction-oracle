@@ -57,7 +57,7 @@ Trading closes at the observation cutoff, so nobody can trade after seeing the L
 
 - [Foundry](https://book.getfoundry.sh/) (`forge`, `anvil`, `cast`). Solidity 0.8.24 is pinned; the first `forge build` may need internet access to fetch the compiler.
 - Node.js 25 or later (tested on 26.14). The MCP evidence server runs under Node's `--permission` model.
-- Python 3 (serves the web app, and runs the jury ledger in `ledger/` with Flask and pycryptodome).
+- Python 3 (serves the web app, and runs the jury ledger in `ledger/` with Flask, pycryptodome and requests).
 - Playwright's Chromium, only for the browser test (`npx playwright install chromium`).
 
 The browser library (ethers 6.15.0) is included in `web/vendor/`, so the web app needs no build step.
@@ -81,7 +81,17 @@ anvil --host 127.0.0.1 --port 8545 --accounts 20 --quiet
 
 Anvil runs silently on `http://127.0.0.1:8545` (chain ID 31337) with 20 funded, unlocked accounts.
 
-**Terminal 2: build, test and seed the demo** (keep it open for the `cast` commands used in the live demo)
+**Terminal 2: the jury ledger node**
+
+```sh
+python3 -m venv ledger/.venv && . ledger/.venv/bin/activate
+pip install -r ledger/requirements.txt
+python ledger/node.py --port 5001 --config web/config.json
+```
+
+The node watches `web/config.json` (waiting if it does not exist yet, and starting a fresh chain whenever a new `node demo.mjs` writes a new deployment), mirrors every contract event into its proof of work chain, checks every jury draw, sealed vote, outcome, bond and payout independently in Python, and serves a block explorer at `http://127.0.0.1:5001`.
+
+**Terminal 3: build, test and seed the demo** (keep it open for the `cast` commands used in the live demo)
 
 ```sh
 forge build
@@ -92,14 +102,15 @@ node demo.mjs
 
 - `forge build` compiles `src/JurorRegistry.sol`, `src/EventOracle.sol` and `src/PredictionMarket.sol`. Recent Foundry versions also print linter warnings (for example `block-timestamp` for the phase deadlines). They are expected and do not fail the build.
 - `forge test --offline` reports 84 passing tests.
-- `npm run test:resolver` reports 53 passing tests.
-- `node demo.mjs` deploys the contracts, registers 13 jurors, plays cases 1 to 5 from start to finish, checks every outcome, bond and payout, writes `web/config.json`, and leaves case 6 open for the live demo. It ends with:
+- `npm run test:resolver` reports 56 passing tests.
+- `node demo.mjs` deploys the contracts, registers 13 jurors, plays cases 1 to 5 from start to finish, checks every outcome, bond and payout, leaves case 6 open for the live demo, writes `web/config.json`, archives the transcripts (cases 1 to 5) and dispute evidence files (cases 2 and 4) on the jury ledger node, and checks that the ledger synced and agrees with every case (pass `--no-ledger` to skip the ledger step). It ends with:
 
   ```
   PASS: all case outcomes, juror tallies, bonds, juror fund, comparison rows and payouts match.
+  PASS: the jury ledger mirrored <n> contract events; jury draws, sealed votes, results, bonds and payouts of cases 1 to 5 match the contract; transcripts and evidence archived.
   ```
 
-**Terminal 3: the web app**
+**Terminal 4: the web app**
 
 ```sh
 python3 -m http.server 8000 --bind 127.0.0.1 --directory web
@@ -107,7 +118,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory web
 
 Open http://127.0.0.1:8000.
 
-**Terminal 4 (optional): the local resolver endpoint** behind the browser's **Request LLM proposal** button
+**Terminal 5 (optional): the local resolver endpoint** behind the browser's **Request LLM proposal** button
 
 ```sh
 npm run resolver-endpoint -- --offline   # always the fixed offline-stub-v1
@@ -116,7 +127,7 @@ npm run resolver-endpoint                # uses the LLM_* settings below, or the
 
 It prints `Resolver endpoint listening on http://127.0.0.1:8601` (with ` (offline-stub-v1)` when `--offline` is given). It listens only on this computer and accepts browser requests only from the local web app. Without it, the LLM proposal card shows the matching CLI command instead.
 
-For a clean run at any time, restart Anvil (Terminal 1) and rerun `node demo.mjs`.
+For a clean run at any time, restart Anvil (Terminal 1) and rerun `node demo.mjs` (Terminal 2 adopts the new deployment in `web/config.json` automatically).
 
 ## What to look at in the browser
 
@@ -149,7 +160,7 @@ The evaluation is illustrative: the cases are fictional, the juror votes are scr
 
 Suggested checks:
 
-1. Select **Case 2**. The **Layer 1 · LLM proposal** card shows `Model ID` (`offline-stub-v1`), `Confidence` (`97`), `Rationale`, `Signed by` (`LLM resolver · 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC · signature verified`), `Evidence fingerprint` and `Attestation`. **Dispute** shows `Disputed by` `Whale trader` and `Bond` `0.1 ETH · forfeited (the dispute failed; the bond went to the juror fund)`. **Layer 2 · Juror panels** shows `Panel 1 · Yes 5 · No 0 · Abstain 0` and `Panel 2 · Yes 4 · No 1 · Abstain 0`.
+1. Select **Case 2**. The **Layer 1 · LLM proposal** card shows `Model ID` (`offline-stub-v1`), `Confidence` (`97`), `Rationale`, `Signed by` (`LLM resolver · 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC · signature verified`), `Evidence fingerprint` and `Attestation`. **Dispute** shows `Disputed by` `Whale trader` and `Bond` `0.1 ETH · forfeited (the dispute failed; the bond went to the juror fund)`. **Layer 2 · Juror panels** shows `Panel 1 · Yes 5 · No 0 · Abstain 0` and `Panel 2 · Yes 4 · No 1 · Abstain 0`. **Jury ledger (Python chain)** shows `Synced at ledger block N · agrees with contract`, all five checks (`Draw`, `Sealed votes`, `Result`, `Bond`, `Payouts`) as `ok`, and links to the archived `LLM transcript` and `Dispute evidence`.
 2. Switch **Local demo wallet** to **Whale trader**. **Market pools** shows `Yes pool` 15 ETH, `No pool` 60 ETH, the whale's position of No 60 ETH, and no **Claim** or **Claim bond** button.
 3. Select **Case 4**: **Dispute** shows `Bond` `0.1 ETH · claimed (paid back to the disputer)`.
 4. Select **Case 3** (escalated at confidence 58, the panels decide No) and **Case 5** (escalated at confidence 60, panels split 4:1 / 2:3, refunded).
@@ -161,34 +172,34 @@ Case 6 ("Did Station North record at least 25 mm of rain on 20 November 2026?") 
 1. **Open the case.** Select **Case 6** in **Case**. The phase reads **Before cutoff · market open** and the status **Market open until the cutoff; the LLM proposal comes after it**.
 2. **Trade before the cutoff.** Select **Trader 1**, set **Amount in ETH** to `2` and click **Buy Yes**; wait for `Confirmed 0x...`. Select **Trader 2**, set **Amount in ETH** to `1` and click **Buy No**.
 3. **Juror trading ban.** Select any **Juror** wallet. **Market pools** shows **Registered jurors can never trade.** and no buy buttons.
-4. **Cutoff.** In Terminal 2, move the chain clock past the cutoff:
+4. **Cutoff.** In Terminal 3, move the chain clock past the cutoff:
 
    ```sh
    cast rpc evm_increaseTime 3601 && cast rpc evm_mine
    ```
 
    Click **Refresh**. The phase reads **Proposal**, the status **Awaiting the LLM proposal**, and a trader's **Market pools** card shows **Market closed at cutoff** with no buy buttons.
-5. **Layer 1: signed LLM proposal.** Select **Organizer** and click **Request LLM proposal** (needs Terminal 4). Without Terminal 4, run `node resolver/resolve.mjs --case 6 --offline` in Terminal 2 and click **Refresh**. Either way the resolver signs the answer with the **LLM resolver** key (account 2), checks the signature locally, and sends `proposeLLM`; the contract accepts it only because the signature recovers to the resolver address.
+5. **Layer 1: signed LLM proposal.** Select **Organizer** and click **Request LLM proposal** (needs Terminal 5). Without Terminal 5, run `node resolver/resolve.mjs --case 6 --offline` in Terminal 3 and click **Refresh**. Either way the resolver signs the answer with the **LLM resolver** key (account 2), checks the signature locally, sends `proposeLLM` (which the contract accepts only because the signature recovers to the resolver address), and posts the transcript to the jury ledger if configured.
    - The status reads **LLM proposal: Yes** and the phase **Challenge**.
-   - The **Layer 1 · LLM proposal** card shows `Model ID` `offline-stub-v1`, `Confidence` `95`, `Signed by` `LLM resolver · 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC · signature verified`, the `Evidence fingerprint`, the `Attestation` and `Report URI` `resolver/out/case-6.json`. With Terminal 4 running, `Rationale` starts with `Station North: 29 mm`; without it, `Rationale` reads `See the transcript at resolver/out/case-6.json.` (the full rationale, the signature and the signer are in that file and in the CLI's JSON output).
-6. **Dispute with a bond.** Select **Disputer**, enter `/evidence/north-dispute.txt` in **Counter evidence URL or label**, choose the file `web/evidence/north-dispute.txt` in **Counter evidence file**, and click **Dispute**. The 0.1 ETH bond is paid automatically. The status reads **LLM proposal: Yes · disputed**, the phase **Commit · jury draw pending**, **Dispute** shows `Bond` `0.1 ETH · pending until finalize`, and **Layer 2 · Juror panels** reads **Jury draw pending (block N)**.
+   - The **Layer 1 · LLM proposal** card shows `Model ID` `offline-stub-v1`, `Confidence` `95`, `Signed by` `LLM resolver · 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC · signature verified`, the `Evidence fingerprint`, the `Attestation` and `Report URI` `resolver/out/case-6.json`. With Terminal 5 running, `Rationale` starts with `Station North: 29 mm`; without it, `Rationale` reads `See the transcript at resolver/out/case-6.json.` (the full rationale, the signature and the signer are in that file and in the CLI's JSON output).
+6. **Dispute with a bond.** Select **Disputer**, enter `/evidence/north-dispute.txt` in **Counter evidence URL or label**, choose the file `web/evidence/north-dispute.txt` in **Counter evidence file**, and click **Dispute**. The 0.1 ETH bond is paid automatically, and the browser posts the evidence file to the jury ledger. The status reads **LLM proposal: Yes · disputed**, the phase **Commit · jury draw pending**, **Dispute** shows `Bond` `0.1 ETH · pending until finalize`, and **Layer 2 · Juror panels** reads **Jury draw pending (block N)**.
 7. **Draw jury.** Select any wallet (for example **Trader 2**) and click **Draw jury**. Anvil only makes a block when asked, so the app first mines up to the booked block, then sends `drawJury`. **Layer 2 · Juror panels** now lists 10 different jurors, 5 per panel.
 8. **Non juror voting ban.** Select **Whale trader**. The hint reads **Only the 10 jurors drawn for this case can vote.**
 9. **Commit.** For the first 4 jurors listed in Panel 1 and the first 4 in Panel 2, select that juror's wallet, leave **Vote** at **Yes**, and click **Commit**. Each shows `committed (hidden)`; the vote and its 32 byte salt are saved in the browser's local storage.
-10. **Reveal.** In Terminal 2, move past the commit window:
+10. **Reveal.** In Terminal 3, move past the commit window:
 
     ```sh
     cast rpc evm_increaseTime 86401 && cast rpc evm_mine
     ```
 
     Reload the page. Case 6 is selected again and the phase reads **Reveal**. For each of the same 8 jurors, select the wallet and click **Reveal** (the saved votes survive the reload). The panels show `Panel 1 · Yes 4 · No 0 · Abstain 0` and `Panel 2 · Yes 4 · No 0 · Abstain 0`.
-11. **Finalize.** In Terminal 2, move past the reveal window:
+11. **Finalize.** In Terminal 3, move past the reveal window:
 
     ```sh
     cast rpc evm_increaseTime 86401 && cast rpc evm_mine
     ```
 
-    Click **Refresh**; the phase reads **Ready to finalize**. Click **Finalize** (any wallet may). The page shows **Result: Yes · Both panels agreed** and the **Finalization transaction:**.
+    Click **Refresh**; the phase reads **Ready to finalize**. Click **Finalize** (any wallet may). The page shows **Result: Yes · Both panels agreed** and the **Finalization transaction:**. Within a couple of seconds the **Jury ledger (Python chain)** card updates to `Synced at ledger block N · agrees with contract`, `Result: ok`, and links to the archived `LLM transcript` and `Dispute evidence`.
 12. **Bond and claim.** The jurors upheld the LLM answer, so the dispute failed: **Dispute** shows `Bond` `0.1 ETH · forfeited (the dispute failed; the bond went to the juror fund)`, and the **Disputer** has no **Claim bond** button. The juror fund now holds both forfeited bonds (case 2 and case 6). On a fresh Anvil the demo always deploys the oracle at the same address, so you can check it with:
 
     ```sh
@@ -202,27 +213,31 @@ If a juror's commit fails and the juror then picks a different vote, the app rep
 
 ## Jury ledger (our own Python blockchain)
 
-The `ledger/` folder is a small blockchain of our own, built from the course's base blockchain code (Flask node and wallet client). It keeps a public record of the Layer 2 jury steps (juror registration, opening a disputed case, sealed votes and reveals); disputes, bonds and payouts stay in the contract.
+The `ledger/` folder is a proof of work blockchain of our own, built from the course's base blockchain code (Flask node, SHA-256 block links, proof of work with difficulty `000`, RSA-signed transactions, fixed mining reward and longest valid chain consensus) and tightly linked to the three Solidity contracts (`JurorRegistry`, `EventOracle` and `PredictionMarket`). The contracts remain the source of truth; the ledger mirrors, independently verifies and archives their work.
 
-- **Blocks and chain:** each block holds a block number, a time, its transactions, a nonce and the SHA-256 hash of the block before it. Editing any old record breaks every link after it.
-- **Proof of work:** a block is accepted only if its SHA-256 hash starts with `000`; mining tries nonces until one fits. The hash covers every field of the block (number, time, transactions, nonce, previous hash), so changing anything means mining again.
-- **Signed transactions (RSA):** `register_juror` (only the identity verifier; one ID fingerprint per person), `open_case` (only the organizer; needs at least 10 jurors), `commit` (a drawn juror's sealed vote, `sha256(case | vote | salt | juror key)`), `reveal` (vote and salt, must match the seal).
-- **Fair jury draw:** the 10 jurors (5 + 5) are drawn from the hash of the block that holds `open_case`, which nobody knows before it is mined. A miner could mine that block again for a different draw, but each try costs a new proof of work.
-- **Voting rounds:** if the case is in block h, sealed votes are accepted only in block h + 1 and reveals only in block h + 2, like the contract's commit and reveal windows. Nobody can reveal while others still vote, and the result is final once block h + 2 is mined. A block here takes well under a second to mine, so whoever mines could close a round before the jurors vote; the contract uses time windows instead, and a real ledger would need a minimum time per round.
-- **Validation and consensus:** a chain is valid only if it starts from the same empty first block, its blocks are numbered in order, and every link, proof of work, mining reward, signature and rule holds (the node replays the whole chain; anything malformed is invalid). Every transaction except the fixed mining reward is signed. All nodes of one network must know the same verifier and organizer public keys; here every node reads them from the shared demo wallet file `keys.json` (start each node from the same `ledger/` folder). `GET /nodes/resolve` adopts the longest valid chain from the registered neighbours.
-- **Result:** 4 of 5 in both panels certify an answer; otherwise the LLM answer stands (an escalated case, where the LLM answered Unresolved, ends Unresolved), the same rule as the contract.
+- **Deployment-bound genesis:** block 1 embeds the deployment link from `web/config.json` (`chain_id`, `instance` and the three contract addresses). A chain with a different genesis link is invalid. When `node demo.mjs` writes a new deployment instance, a running node starts a fresh chain automatically.
+- **Mirroring contract events:** a background follower polls the Ethereum node over JSON-RPC and relays every event of the three contracts in exact `(eth_block, log_index)` order as signed `event` transactions, together with the Ethereum block number, block hash, transaction hash, log index, decoded event arguments and decoded call data (`question`, `rules`, `cutoff`, `window`, sealed vote commitments and vote salts).
+- **Verification against Ethereum:** on every submit and on every full chain replay, each node checks every `event` record against the Ethereum node: the transaction receipt must exist with status 1 and matching block number and canonical block hash, the log at `log_index` must come from the linked contract with identical decoded arguments, `eth_getLogs` must contain no skipped known event (no gap), and the decoded call data fields must match the transaction input. Nobody can invent, alter, reorder or leave out a record, so the relaying node needs no trust.
+- **Independent checks:** while replaying the chain, Python independently recomputes five checks for every case and reports each as `ok`, `mismatch`, `pending` or `not checked`:
+  - **Draw:** recomputes `_drawJurors` from the draw block hash, case ID and juror pool size at the first `JuryDrawPending`.
+  - **Sealed votes:** checks every commit is by a drawn juror on the right panel, every reveal follows a commit, and `keccak256(abi.encode(...))` of the revealed vote and salt matches the sealed commitment.
+  - **Result:** recomputes the outcome and reason using the two-panel 4-of-5 rule and burden of proof rule.
+  - **Bond:** checks a winning dispute refunds the 0.1 ETH bond once and a failed dispute forfeits it in the finalization transaction.
+  - **Payouts:** checks every `Claimed` amount against the market pool and refund rules.
+- **Document archive:** `document` transactions store off-chain files that the contract only holds as hashes: full LLM resolver transcripts (`llm_transcript`, up to 512 KiB, verified by canonical JSON SHA-256 and `keccak256` attestation against `LLMProposed.attestation`) and dispute evidence files (`dispute_evidence`, base64, up to 64 KiB decoded, verified by SHA-256 against `Disputed.evidenceHash`). `POST /documents/new` accepts files for the active deployment instance (201 accepted, 202 waiting until the contract event is mirrored, 406 rejected, 409 instance mismatch), and `GET /documents/<case_id>/<kind>` serves them to the browser and explorer.
+- **Wallets, mining and consensus:** each node generates its own RSA key in `ledger/data/node-<port>.json` (gitignored, no shared secret file) to sign records it relays, mines pending transactions into proof of work blocks (hash starting with `000`), and exposes a block explorer at `/`. Two nodes started with the same `web/config.json` can sync via `POST /nodes/register` and `GET /nodes/resolve`, which replays every rule against Ethereum and adopts the longest valid chain.
+- **Limitations of the ledger:** it trusts the Ethereum JSON-RPC node it reads from, does not handle Ethereum chain reorganisations, and binds one chain to one deployment instance.
 
 ```sh
 cd ledger
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python demo.py               # one full case; prints PASS (creates keys.json with demo wallets)
-python -m unittest -v        # 24 tests
-python node.py --port 5001   # node with a block explorer at http://127.0.0.1:5001
-python node.py --port 5002   # optional second node, for consensus
-python demo.py --node http://127.0.0.1:5001   # the same case through the running node
+python -m unittest -v                                          # 21 tests (no network needed)
+python node.py --port 5001 --config ../web/config.json         # node 1 with explorer at http://127.0.0.1:5001
+python check.py --node http://127.0.0.1:5001 --wait 60         # waits for sync and checks every case
+python node.py --port 5002 --config ../web/config.json --no-follow   # optional second node for consensus
 curl -X POST -d "nodes=127.0.0.1:5001" http://127.0.0.1:5002/nodes/register
-curl http://127.0.0.1:5002/nodes/resolve    # node 2 adopts node 1's longer valid chain
+curl http://127.0.0.1:5002/nodes/resolve                       # node 2 verifies and adopts node 1's chain
 ```
 
 ## Connecting an LLM
@@ -268,7 +283,8 @@ The CLI:
 3. uses the evidence API on 127.0.0.1:8600 if one is running there (`npm run evidence-api`), otherwise starts its own on a free local port;
 4. writes the transcript to `resolver/out/case-<id>.json`;
 5. unless `--dry-run` is given, signs the proposal with the resolver key (account 2), checks the signature and the contract's `proposalDigest` locally, sends `proposeLLM`, and adds the `signer` and `signature` to the transcript;
-6. prints one JSON object, including the transaction (with the signer and the signature).
+6. if `web/config.json` has a `ledger` URL, posts the saved transcript to the ledger node's `/documents/new` endpoint (warning only if the node is down, never failing the proposal);
+7. prints one JSON object, including the transaction (with the signer and the signature).
 
 The signed message uses the EIP-712 format: the domain is `EventOracle`, version `1`, the chain ID and the oracle address, and the fields are `LLMProposal(uint256 caseId,uint8 answer,uint8 confidence,bytes32 evidenceDigest,bytes32 attestation,bytes32 modelIdHash,bytes32 reportURIHash)`. Because the contract checks the signature, any wallet may deliver a signed proposal.
 
@@ -277,11 +293,11 @@ The signed message uses the EIP-712 format: the domain is `EventOracle`, version
 | Suite | Command | Result | Coverage |
 |---|---|---|---|
 | Foundry | `forge test --offline` | 84 tests (EventOracle 55, PredictionMarket 16, JurorRegistry 11, WhaleScenario 2) | Registration only by the verifier and only after the market is set, unique identities, no resolver, verifier or trader as juror, no trading or disputing by jurors, the resolver or the verifier, no proposal (and a full refund) when fewer than 10 jurors exist, trading closed at the cutoff, signed proposals (relayed by anyone, wrong signer, changed fields, an altered copy of a valid signature), the confidence rule, escalation, the dispute bond (claimed once when the dispute wins, even by a disputer that tries to claim twice, and forfeited to the juror fund when it fails), the jury draw from a future block (not before that block, still possible 256 blocks later, booked again after that with the same deadline, settled with no votes after the draw deadline, the same whoever calls it, 10 different jurors), every two panel outcome including unanimous Unresolved, the burden of proof rule, payouts in proportion to what each winner paid, refunds, and two whale scenarios from start to finish including the cancel for refund attack. |
-| Node | `npm run test:resolver` | 53 tests | Stub decisions, repeatable attestations, the network allowlist (other hosts and redirects refused, the LLM host contacted only when configured), refusing an evidence plan written for a different question, the MCP permission sandbox, MCP tool requests and replies, escalation below 70, the signed proposal (recovers to the resolver, matches the digest formula written in the contract, fails when any field is changed; the demo also checks the resolver's digest against the deployed contract's `proposalDigest` before every proposal), and the LLM client against a fake OpenAI-compatible server (optional key, picking the model name automatically, reading the reply, never logging the key, rejecting badly formed addresses). |
-| Python (ledger) | `cd ledger && python -m unittest -v` | 24 tests | Block links, every mined block's hash starts with `000`, an edited block, a changed previous hash, time or block number, a replaced first block, a changed mining reward or a malformed chain makes the chain invalid, malformed transactions and juror keys that are not RSA public keys are refused, forged signatures rejected, only the verifier registers jurors and each person once, a case needs 10 jurors, 10 different jurors drawn, only drawn jurors vote and once each, a reveal must match its sealed vote, no reveal while others still vote and no result before voting ends, both panel outcomes, an escalated case the panels cannot settle ends Unresolved, consensus takes the longest valid chain, keeps pending records that still fit and ignores a longer invalid one. |
-| Browser (Playwright) | `npm run test:browser` | prints `PASS: ...` | The comparison table, seeded cases 1 to 5 (signature, bonds, panels, market), and the live case 6 flow: buy, cutoff, signed LLM proposal, dispute with bond, Draw jury, 8 commits, reload, 8 reveals, finalize, bond forfeited, claim, then the **New case** form. |
+| Node | `npm run test:resolver` | 56 tests | Stub decisions, repeatable attestations, the network allowlist (other hosts and redirects refused, the LLM host contacted only when configured), refusing an evidence plan written for a different question, the MCP permission sandbox, MCP tool requests and replies, escalation below 70, the signed proposal (recovers to the resolver, matches the digest formula written in the contract, fails when any field is changed; the demo also checks the resolver's digest against the deployed contract's `proposalDigest` before every proposal), archiving transcripts to the jury ledger (local-only, warn on failure), and the LLM client against a fake OpenAI-compatible server (optional key, picking the model name automatically, reading the reply, never logging the key, rejecting badly formed addresses). |
+| Python (ledger) | `cd ledger && python -m unittest -v` | 21 tests | Mirroring a full disputed case against an in-memory Ethereum RPC, rejecting forged event args, wrong contract addresses, wrong log indices, wrong block hashes, failed transactions, skipped events (gaps), duplicates, out of order records and mismatched call data, ignoring unknown logs in the gap check, independent draw, sealed vote, result (all reasons), bond and payout agreement and mismatch flags, transcript canonical JSON and dispute evidence validation (accepted, tampered and waiting before event), proof of work, tamper detection, deployment-bound genesis, RSA signatures, consensus adopting a longer valid chain and rejecting a longer chain with a forged record, node HTTP routes, CORS, the `check.py` CLI, a transcript whose signer differs from the event, refused odd input, and an unreachable Ethereum node reported as pending rather than as a mismatch. |
+| Browser (Playwright) | `npm run test:browser` | prints `PASS: ...` | The comparison table, seeded cases 1 to 5 (signature, bonds, panels, market, jury ledger checks and archived documents), and the live case 6 flow: buy, cutoff, signed LLM proposal, dispute with bond and evidence upload, Draw jury, 8 commits, reload, 8 reveals, finalize, jury ledger result and archived evidence check, bond forfeited, claim, then the **New case** form. |
 
-To run the browser test, keep Anvil (Terminal 1) and the web server (Terminal 3) running on a **fresh** `node demo.mjs`, and stop Terminal 4 if it is running (the test starts its own offline endpoint on 127.0.0.1:8601):
+To run the browser test, keep Anvil (Terminal 1), the jury ledger node (Terminal 2) and the web server (Terminal 4) running on a **fresh** `node demo.mjs`, and stop Terminal 5 if it is running (the test starts its own offline endpoint on 127.0.0.1:8601):
 
 ```sh
 npm run test:browser
@@ -290,7 +306,7 @@ npm run test:browser
 It prints:
 
 ```
-PASS: comparison table; seeded cases 1 to 5 (LLM card and signature, dispute or escalation, bonds, juror panels, market); live case 6: buy, cutoff, signed LLM proposal via the resolver endpoint, dispute with bond, draw jury, 8 commits, reload, 8 reveals, finalize, bond forfeited, claim; New case form.
+PASS: comparison table; seeded cases 1 to 5 (LLM card and signature, dispute or escalation, bonds, juror panels, market, jury ledger); live case 6: buy, cutoff, signed LLM proposal via the resolver endpoint, dispute with bond, draw jury, 8 commits, reload, 8 reveals, finalize, jury ledger result and archived evidence, bond forfeited, claim; New case form.
 ```
 
 The browser test completes case 6 and registers case 7, so restart Anvil and rerun `node demo.mjs` before the live demo or another browser test run. To use an already installed Chromium, set `ORACLE_BROWSER_EXECUTABLE` to its path.
@@ -314,12 +330,12 @@ resolver/             Layer 1: the LLM resolver
   specs/                evidence plans for cases 1 to 6
   test/                 Node tests
 web/                  browser app (index.html, app.js, styles.css), counter evidence files, included ethers library
-ledger/               our own Python blockchain for Layer 2 (node.py, ledger.py, wallet.py, demo.py, tests)
-demo.mjs              deploys the contracts, plays cases 1 to 5, checks the results, opens case 6
+ledger/               linked Python blockchain (node.py, ledger.py, eth.py, wallet.py, check.py, templates/, test_ledger.py)
+demo.mjs              deploys the contracts, plays cases 1 to 5, checks the results, opens case 6, syncs with the jury ledger
 docs/                 report and presentation slides (PDF)
 ```
 
-Generated files (`out/`, `cache/`, `web/config.json`, `resolver/out/`) are ignored by git.
+Generated files (`out/`, `cache/`, `web/config.json`, `resolver/out/`, `ledger/data/`) are ignored by git.
 
 ## Roles and accounts
 
@@ -347,7 +363,8 @@ A juror's identity commitment on the chain is `keccak256(abi.encode(keccak256(no
 - **Sandbox scope:** only the MCP evidence server runs under Node's permission model. The rest of the resolver runs as a normal Node program; the harness enforces a network allowlist (the evidence API, the local chain and the configured LLM host). It is not a container. The attestation proves what was hashed, not that the model reasoned correctly; making the LLM's answer repeatable and checkable is future work.
 - **Local chain only:** the app uses unlocked Anvil accounts and has no wallet integration.
 - **Pseudonymous, not invisible:** jurors are known on the chain by wallet address, and a revealed vote is public, so anyone can see how a wallet voted. Only the identity verifier can link a wallet to a person. Jurors are excluded by wallet: the contract cannot see bets a juror places from another wallet or on another platform.
-- **Transcripts:** the LLM transcript is a local file named by case number, so another run for the same case number overwrites it. The browser shows the transcript's summary and checks the signature, but does not recompute the evidence fingerprint itself. A production system would store transcripts under names derived from their fingerprint.
+- **Transcripts:** the LLM transcript is a local file named by case number, so another run for the same case number overwrites it. The browser shows the transcript's summary and checks the signature, and links to the archived copy verified by the jury ledger, but does not recompute the evidence fingerprint itself. A production system would store transcripts under names derived from their fingerprint.
+- **Jury ledger:** trusts the Ethereum JSON-RPC node it reads from, does not handle Ethereum chain reorganisations, and binds one chain to one deployment instance.
 - **Other known limits of this prototype:** if nobody clicks **Draw jury** within one phase window, the case settles with no votes (a disputed case keeps the LLM answer and the bond is lost; an escalated case ends Unresolved); a winner whose address refuses ETH cannot be paid to a different address; very short phase windows (a few seconds) leave little time to act; the registry trusts that it was linked to the right market at deployment; and a signed proposal from an old local chain could match a new one after the chain is reset, because the signature covers the case number but not the question text.
 
 ## Division of work

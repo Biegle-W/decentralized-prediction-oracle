@@ -18,9 +18,26 @@ const ORGANIZER = 0;
 
 let config, chain, chainId, registry, oracle, market, accounts, resolverAddress, verifierAddress, disputeBond;
 let current, busy = false;
+let ledgerPollTimer = null;
+let ledgerToken = 0;
+let ledgerRenderedCase = null;
 const roleByAddress = new Map();
 const pseudonymByAddress = new Map();
 const reports = new Map(); // case id -> LLM report fetched from the local resolver endpoint
+
+const LEDGER_POLL_MS = 2000;
+const LEDGER_POLL_LIMIT_MS = 20_000;
+const LEDGER_CHECK_LABELS = [
+  ['draw', 'Draw'],
+  ['votes', 'Sealed votes'],
+  ['result', 'Result'],
+  ['bond', 'Bond'],
+  ['payouts', 'Payouts'],
+];
+const LEDGER_DOC_LABELS = [
+  ['llm_transcript', 'LLM transcript'],
+  ['dispute_evidence', 'Dispute evidence'],
+];
 
 const notify = message => { byId('notice').textContent = message; };
 const errorText = error => error.reason ?? error.shortMessage ?? error.message;
@@ -31,6 +48,28 @@ const roleOf = address => roleByAddress.get(address.toLowerCase()) ?? 'Observer'
 const jurorName = address => pseudonymByAddress.get(address.toLowerCase());
 const eth = wei => formatEther(wei).replace(/\.0$/, '') + ' ETH';
 const cliCommand = id => `node resolver/resolve.mjs --case ${id}` + (config.cases?.[id] ? '' : ' --spec <evidence-plan.json>');
+const shortHash = value => {
+  const text = String(value ?? '');
+  return text.length > 18 ? `${text.slice(0, 10)}...${text.slice(-6)}` : text;
+};
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function safeLedgerUrl(path = '/') {
+  if (!config?.ledger) return null;
+  try {
+    const url = new URL(path, config.ledger);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 function el(tag, text, attributes = {}) {
   const node = document.createElement(tag);
@@ -204,11 +243,11 @@ async function llmReport(id, attestation) {
 async function refresh() {
   const id = Number(byId('cases').value);
   const wallet = byId('wallets').value;
-  const [c, phaseValue, panel, first, second, commitment, hasRevealed, drawn, position, poolYes, poolNo, isJuror, drawBy] = await Promise.all([
+  const [c, phaseValue, panel, first, second, commitment, hasRevealed, drawn, position, poolYes, poolNo, isJuror, drawBy, ethBlock] = await Promise.all([
     oracle.getCase(id), oracle.phase(id), oracle.panelOf(id, wallet), oracle.tally(id, 1), oracle.tally(id, 2),
     oracle.commitments(id, wallet), oracle.revealed(id, wallet), oracle.jurorsOf(id),
     market.positionOf(id, wallet), market.pool(id, 1), market.pool(id, 2), registry.isJuror(wallet),
-    oracle.drawDeadline(id),
+    oracle.drawDeadline(id), chain.getBlockNumber(),
   ]);
   const [committedLogs, revealedLogs, claimedLogs, resolvedLogs] = await Promise.all([
     oracle.queryFilter(oracle.filters.VoteCommitted(id)), oracle.queryFilter(oracle.filters.VoteRevealed(id)),
@@ -311,6 +350,7 @@ async function refresh() {
   byId('vote-field').hidden = !actions.includes('Commit');
   for (const name of ['source-field', 'file-field']) byId(name).hidden = !actions.includes('Dispute');
   byId('buttons').replaceChildren(...actions.map(action => el('button', action, { type: 'submit', value: action })));
+  await refreshLedger(id, c, ethBlock);
 }
 
 // When the panels do not certify (Insufficient reveals / No panel agreement), the burden of
@@ -402,6 +442,223 @@ function renderJury(c, juryPending, drawn, first, second, committedLogs, reveale
   }
 }
 
+function ledgerBadgeClass(status) {
+  if (status === 'ok') return 'is-ok';
+  if (status === 'mismatch') return 'is-mismatch';
+  if (status === 'pending') return 'is-pending';
+  return 'is-muted';
+}
+
+function renderLedger(id, state) {
+  const body = byId('ledger-body');
+  const keepOpen = ledgerRenderedCase === id && Boolean(body.querySelector('details')?.open);
+  ledgerRenderedCase = id;
+
+  if (state.mode === 'unconfigured') {
+    body.replaceChildren(el('p', 'No jury ledger URL is configured in config.json.'));
+    return;
+  }
+  if (state.mode === 'offline') {
+    body.replaceChildren(
+      el('p', 'Status: offline. Start the jury ledger node to mirror contract events, re-check outcomes and archive documents.'),
+      definitionList([['Run', el('code', 'python ledger/node.py --config web/config.json')]]),
+    );
+    return;
+  }
+
+  const { status, detail, synced } = state;
+  const statusWrap = el('span');
+  let statusText;
+  if (synced) {
+    statusText = `Synced at ledger block ${status.length}`;
+    if (detail) statusText += detail.agrees ? ' · agrees with contract' : ' · MISMATCH with contract';
+  } else if (status.instance !== config.instance) {
+    statusText = 'Syncing (waiting for node to load this deployment)';
+  } else {
+    const notes = [`ledger block ${status.length}`];
+    if (status.pending > 0) notes.push(`${status.pending} pending`);
+    if (status.waiting_documents > 0) notes.push(`${status.waiting_documents} waiting docs`);
+    statusText = `Syncing (${notes.join(', ')})`;
+  }
+  statusWrap.append(document.createTextNode(statusText));
+  const explorerHref = safeLedgerUrl('/');
+  if (explorerHref) {
+    statusWrap.append(document.createTextNode(' · '));
+    statusWrap.append(el('a', 'Block explorer', { href: explorerHref, target: '_blank', rel: 'noopener noreferrer' }));
+  }
+
+  if (!detail) {
+    body.replaceChildren(
+      definitionList([['Status', statusWrap]]),
+      el('p', synced ? `Case ${id} has not been mirrored yet.` : `Waiting for case ${id} to be mirrored on the ledger.`),
+    );
+    return;
+  }
+
+  const checksList = el('ul', undefined, { className: 'ledger-checks' });
+  for (const [key, label] of LEDGER_CHECK_LABELS) {
+    const info = detail.checks?.[key] ?? { status: 'not checked', reason: '' };
+    const text = info.status === 'mismatch' && info.reason
+      ? `${label}: ${info.status} (${info.reason})`
+      : `${label}: ${info.status}`;
+    checksList.append(el('li', text, {
+      className: `ledger-badge ${ledgerBadgeClass(info.status)}`,
+      title: info.reason || '',
+    }));
+  }
+
+  const docsWrap = el('div', undefined, { className: 'ledger-docs' });
+  const docs = detail.documents ?? {};
+  for (const [kind, label] of LEDGER_DOC_LABELS) {
+    const meta = docs[kind];
+    if (!meta) continue;
+    const item = el('span');
+    const href = safeLedgerUrl(`/documents/${encodeURIComponent(String(id))}/${encodeURIComponent(kind)}`);
+    if (href) {
+      item.append(el('a', label, { href, target: '_blank', rel: 'noopener noreferrer' }));
+    } else {
+      item.append(document.createTextNode(label));
+    }
+    item.append(document.createTextNode(` (block #${meta.ledger_block})`));
+    docsWrap.append(item);
+  }
+  if (!docsWrap.childNodes.length) {
+    docsWrap.append(document.createTextNode('None archived yet'));
+  }
+
+  const resultSummary = detail.contract_result
+    ? `Contract: ${detail.contract_result.outcome} (${detail.contract_result.reason}) · Ledger: ${detail.ledger_result?.outcome ?? '?'} (${detail.ledger_result?.reason ?? '?'})`
+    : null;
+
+  const nodes = [
+    definitionList([
+      ['Status', statusWrap],
+      ['Contract vs ledger', resultSummary],
+      ['Checks', checksList],
+      ['Documents', docsWrap],
+    ]),
+  ];
+
+  const steps = detail.steps ?? [];
+  const details = el('details');
+  details.open = keepOpen;
+  details.append(el('summary', `Mirrored steps (${steps.length})`));
+  if (steps.length === 0) {
+    details.append(el('p', 'No mirrored events for this case yet.'));
+  } else {
+    const scroll = el('div', undefined, { className: 'scroll' });
+    const table = el('table');
+    const thead = el('thead');
+    const headRow = el('tr');
+    for (const heading of ['Ledger block', 'Event', 'Eth block', 'Eth tx']) headRow.append(el('th', heading));
+    thead.append(headRow);
+    const tbody = el('tbody');
+    for (const step of steps) {
+      const tr = el('tr');
+      tr.append(el('td', `#${step.ledger_block}`));
+      const eventCell = el('td');
+      eventCell.append(el('code', step.event));
+      tr.append(eventCell);
+      tr.append(el('td', `${step.eth_block}:${step.log_index}`));
+      const txCell = el('td');
+      txCell.append(el('code', shortHash(step.tx_hash), { title: step.tx_hash ?? '' }));
+      tr.append(txCell);
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    scroll.append(table);
+    details.append(scroll);
+  }
+  nodes.push(details);
+  body.replaceChildren(...nodes);
+}
+
+async function refreshLedger(id, c, ethBlock) {
+  if (ledgerPollTimer !== null) {
+    clearTimeout(ledgerPollTimer);
+    ledgerPollTimer = null;
+  }
+  const token = ++ledgerToken;
+  const statusUrl = safeLedgerUrl('/status');
+  if (!statusUrl) {
+    renderLedger(id, { mode: 'unconfigured' });
+    return;
+  }
+  const deadline = Date.now() + LEDGER_POLL_LIMIT_MS;
+
+  const poll = async () => {
+    if (token !== ledgerToken || id !== Number(byId('cases').value)) return;
+    let status;
+    try {
+      const response = await fetch(statusUrl, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      status = await response.json();
+    } catch {
+      if (token === ledgerToken && id === Number(byId('cases').value)) {
+        renderLedger(id, { mode: 'offline' });
+        if (Date.now() < deadline) ledgerPollTimer = setTimeout(() => { ledgerPollTimer = null; poll(); }, LEDGER_POLL_MS);
+      }
+      return;
+    }
+
+    let detail = null;
+    if (status.instance === config.instance) {
+      const caseUrl = safeLedgerUrl(`/cases/${encodeURIComponent(String(id))}`);
+      if (caseUrl) {
+        try {
+          const caseRes = await fetch(caseUrl, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+          if (caseRes.ok) detail = await caseRes.json();
+        } catch { /* retry on next poll */ }
+      }
+    }
+
+    if (token !== ledgerToken || id !== Number(byId('cases').value)) return;
+    const instanceReady = status.instance === config.instance;
+    const headCaughtUp = status.eth_head !== null && status.eth_head !== undefined && Number(status.eth_head) >= ethBlock;
+    const caseCaughtUp = Boolean(detail)
+      && (!c.proposed || detail.llm !== null)
+      && (c.disputer === ZERO || detail.dispute !== null)
+      && (!c.juryDrawn || Boolean(detail.panels))
+      && (!c.finalized || detail.contract_result !== null);
+    const synced = instanceReady && Boolean(status.synced) && status.pending === 0 && status.waiting_documents === 0 && headCaughtUp && caseCaughtUp;
+    renderLedger(id, { mode: 'online', status, detail, synced });
+
+    if (!synced && Date.now() < deadline) {
+      ledgerPollTimer = setTimeout(() => {
+        ledgerPollTimer = null;
+        poll();
+      }, LEDGER_POLL_MS);
+    }
+  };
+
+  await poll();
+}
+
+async function postDisputeEvidence(id, bytes) {
+  const url = safeLedgerUrl('/documents/new');
+  if (!url || !config?.instance || !bytes) return '';
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        instance: config.instance,
+        case_id: String(id),
+        kind: 'dispute_evidence',
+        content: bytesToBase64(bytes),
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.status !== 201 && response.status !== 202) {
+      const answer = await response.json().catch(() => ({}));
+      return `The jury ledger did not archive the evidence file: ${answer.message ?? `HTTP ${response.status}`}`;
+    }
+    return '';
+  } catch {
+    return 'The jury ledger node is not reachable, so the evidence file was not archived on the ledger.';
+  }
+}
+
 function storageKey(id, wallet) {
   return ['oracle', config.instance, chainId, config.contracts.oracle.address.toLowerCase(), id, wallet.toLowerCase()].join(':');
 }
@@ -435,10 +692,12 @@ async function submit(event) {
   try {
     const signer = await chain.getSigner(wallet);
     let hash;
+    let ledgerWarning = '';
     if (action === 'Request LLM proposal') {
       hash = await requestProposal(id);
     } else {
       let tx;
+      let disputeBytes = null;
       if (action === 'Buy Yes' || action === 'Buy No') {
         const amount = byId('amount').value.trim();
         if (!amount || Number(amount) <= 0) throw new Error('Enter an amount in ETH.');
@@ -447,8 +706,10 @@ async function submit(event) {
         const file = byId('file').files[0];
         const source = byId('source').value.trim();
         if (!file || !source) throw new Error('Enter a counter evidence reference and select the file to hash.');
-        const evidenceHash = sha256(new Uint8Array(await file.arrayBuffer()));
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const evidenceHash = sha256(bytes);
         tx = await oracle.connect(signer).dispute(id, source, evidenceHash, { value: disputeBond }); // pays the bond
+        disputeBytes = bytes;
       } else if (action === 'Draw jury') {
         // The draw needs the booked block to exist. Anvil mines a block only when asked,
         // so mine up to it first; on a public chain it arrives by itself within seconds.
@@ -483,8 +744,10 @@ async function submit(event) {
         tx = await oracle.connect(signer).claimBond(id);
       }
       hash = (await tx.wait()).hash;
+      if (disputeBytes) ledgerWarning = await postDisputeEvidence(id, disputeBytes);
     }
     await confirmed(hash);
+    if (ledgerWarning) notify(`${byId('notice').textContent} ${ledgerWarning}`);
   } catch (error) {
     notify(errorText(error));
   } finally {

@@ -32,3 +32,12 @@ a{color:#075c54}
 
 textarea{resize:vertical;width:100%;box-sizing:border-box}
 #new-rules{line-height:1.35}
+.ledger-checks{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0}
+.ledger-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.88rem;font-weight:600;background:#eef3f5;color:#4a5d6a}
+.ledger-badge.is-ok{background:#e9f5f1;color:#176254}
+.ledger-badge.is-mismatch{background:#fdecea;color:#a32119}
+.ledger-badge.is-pending{background:#fef5e1;color:#7a5200}
+.ledger-docs{display:flex;flex-wrap:wrap;gap:6px 14px}
+#ledger details{margin-top:12px}
+#ledger summary{cursor:pointer;font-weight:650;color:#176254}
+#ledger table{margin-top:8px;font-size:.92rem}

@@ -12,16 +12,27 @@
 //   4. computes and asserts the three comparison rows (LLM only, UMA style token vote,
 //      two layers) and the market payouts;
 //   5. creates case 6 for the live demo (before its cutoff, market open) and writes
-//      web/config.json.
+//      web/config.json;
+//   6. unless --no-ledger is given, waits for the jury ledger node to adopt the new
+//      deployment, archives the transcripts and dispute evidence files, and checks that
+//      the ledger mirrors and agrees with cases 1-5.
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
 import {
   AbiCoder, ContractFactory, JsonRpcProvider, formatEther, getAddress, keccak256, parseEther, sha256, toUtf8Bytes,
 } from './web/vendor/ethers.min.js';
 import { startEvidenceApi } from './resolver/evidence-api.mjs';
 import { openMcpClient, resolveCase, submit } from './resolver/harness.mjs';
 
+const { values: cliArgs } = parseArgs({
+  options: { 'no-ledger': { type: 'boolean', default: false } },
+});
+const NO_LEDGER = cliArgs['no-ledger'];
+
 const RPC = 'http://127.0.0.1:8545';
+const LEDGER_URL = 'http://127.0.0.1:5001';
+const LEDGER_TIMEOUT_MS = 60_000;
 const WINDOW = 3600; // seconds per phase for the seeded cases
 const CUTOFF_DELAY = 600; // seeded cases: trading is open for 10 minutes of chain time
 const OPEN_CUTOFF_DELAY = 3600; // case 6: trading is open for an hour of chain time
@@ -463,6 +474,7 @@ const config = {
   chainId: Number(chainId),
   instance: randomBytes(16).toString('hex'), // namespaces saved ballots in the browser
   resolverEndpoint: RESOLVER_ENDPOINT,
+  ledger: LEDGER_URL,
   contracts: {
     registry: { address: registry.address, abi: registry.abi },
     oracle: { address: oracle.address, abi: oracle.abi },
@@ -507,4 +519,124 @@ console.table(results.flatMap((r) => r.market.payouts.map((p) => ({ case: r.id, 
 console.log(`Juror fund: ${formatEther(jurorFund)} ETH (the whale's forfeited bond).`);
 console.log(`Case ${openId} is open before its cutoff (market open). Wrote web/config.json.`);
 console.log('PASS: all case outcomes, juror tallies, bonds, juror fund, comparison rows and payouts match.');
-await chain.destroy();
+
+// ---------------------------------------------------------------------------
+// 6. Sync with the Python jury ledger and archive off-chain documents
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const LEDGER_DOWN_HINT = 'Start the jury ledger node first: python ledger/node.py --config web/config.json (or pass --no-ledger).';
+
+async function ledgerFetch(path, init = {}) {
+  try {
+    return await fetch(`${LEDGER_URL}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    throw new Error(`Jury ledger node at ${LEDGER_URL} is not reachable (${error.cause?.code ?? error.message}). ${LEDGER_DOWN_HINT}`);
+  }
+}
+
+async function waitForLedgerInstance(instance, deadline) {
+  while (true) {
+    const response = await ledgerFetch('/status');
+    if (response.ok) {
+      const status = await response.json();
+      if (status.instance === instance) return status;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Jury ledger node did not adopt deployment instance ${instance} within ${LEDGER_TIMEOUT_MS / 1000} s.`);
+    }
+    await sleep(500);
+  }
+}
+
+async function postLedgerDocument(payload, deadline) {
+  while (true) {
+    const response = await ledgerFetch('/documents/new', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (response.status === 201 || response.status === 202) return;
+    if (response.status === 409) {
+      if (Date.now() >= deadline) {
+        throw new Error(`Jury ledger node kept returning 409 (instance mismatch) for case ${payload.case_id} ${payload.kind}.`);
+      }
+      await sleep(500);
+      continue;
+    }
+    let detail = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.message) detail = `${detail}: ${body.message}`;
+    } catch { /* keep status only */ }
+    throw new Error(`Jury ledger rejected case ${payload.case_id} ${payload.kind} (${detail}).`);
+  }
+}
+
+async function syncWithLedger() {
+  const deadline = Date.now() + LEDGER_TIMEOUT_MS;
+  await waitForLedgerInstance(config.instance, deadline);
+
+  // Archive every seeded LLM transcript (cases 1 to 5) and dispute evidence file (cases 2 and 4).
+  for (const result of results) {
+    const transcript = await readFile(`resolver/out/case-${result.id}.json`, 'utf8');
+    await postLedgerDocument({
+      instance: config.instance,
+      case_id: String(result.id),
+      kind: 'llm_transcript',
+      content: transcript,
+    }, deadline);
+    if (result.dispute) {
+      const evidenceBase64 = (await readFile(`web${result.dispute.source}`)).toString('base64');
+      await postLedgerDocument({
+        instance: config.instance,
+        case_id: String(result.id),
+        kind: 'dispute_evidence',
+        content: evidenceBase64,
+      }, deadline);
+    }
+  }
+
+  // Wait until the node has mirrored and mined all contract events and archived all documents.
+  while (true) {
+    const statusRes = await ledgerFetch('/status');
+    const status = statusRes.ok ? await statusRes.json() : null;
+    if (status?.instance === config.instance && status.synced && status.pending === 0 && status.waiting_documents === 0) {
+      const casesRes = await ledgerFetch('/cases');
+      if (casesRes.ok) {
+        const casesPayload = await casesRes.json();
+        const ledgerCases = casesPayload.cases ?? {};
+        const allPresent = results.every((r) => {
+          const entry = ledgerCases[String(r.id)];
+          if (!entry) return false;
+          if (!entry.documents?.llm_transcript) return false;
+          if (r.dispute && !entry.documents?.dispute_evidence) return false;
+          return true;
+        });
+        if (allPresent) {
+          for (const r of results) {
+            const entry = ledgerCases[String(r.id)];
+            check(entry.agrees === true, `ledger case ${r.id} disagrees with contract: ${JSON.stringify(entry.checks)}`);
+            for (const [name, info] of Object.entries(entry.checks ?? {})) {
+              check(info.status !== 'mismatch' && info.status !== 'pending',
+                `ledger case ${r.id} check ${name} is ${info.status}: ${info.reason}`);
+            }
+          }
+          const eventCount = Number(casesPayload.jurors ?? 0)
+            + Object.values(ledgerCases).reduce((sum, c) => sum + Number(c.steps ?? 0), 0);
+          console.log(`PASS: the jury ledger mirrored ${eventCount} contract events; jury draws, sealed votes, results, bonds and payouts of cases 1 to 5 match the contract; transcripts and evidence archived.`);
+          return;
+        }
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Jury ledger node did not finish syncing and archiving within ${LEDGER_TIMEOUT_MS / 1000} s.`);
+    }
+    await sleep(500);
+  }
+}
+
+try {
+  if (!NO_LEDGER) await syncWithLedger();
+} finally {
+  await chain.destroy();
+}
