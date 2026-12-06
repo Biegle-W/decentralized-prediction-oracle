@@ -6,8 +6,8 @@ Usage:
 Waits until the node reports synced (all known contract events mirrored and mined),
 prints one summary line per case, and exits 1 if any case has a mismatch or sync times out.
 """
+import argparse
 import sys
-from argparse import ArgumentParser
 from time import monotonic, sleep
 
 import requests
@@ -78,13 +78,13 @@ def run_check(node_url, wait_seconds=60, get=requests.get, sleeper=sleep, out=sy
     return 1 if any_mismatch else 0
 
 
-def main():
-    parser = ArgumentParser(description='Wait for the jury ledger node to sync and check all cases.')
-    parser.add_argument('--node', default='http://127.0.0.1:5001', help='Ledger node base URL')
-    parser.add_argument('--wait', default=60, type=float, help='Seconds to wait for sync')
-    args = parser.parse_args()
-    sys.exit(run_check(args.node, wait_seconds=args.wait))
+def main(argv=None):
+    cli = argparse.ArgumentParser(description='Wait for the jury ledger node to sync and check all cases.')
+    cli.add_argument('--node', default='http://127.0.0.1:5001', help='Ledger node base URL')
+    cli.add_argument('--wait', type=float, default=60, help='Seconds to wait for sync')
+    options = cli.parse_args(argv)
+    return run_check(options.node, wait_seconds=options.wait)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
