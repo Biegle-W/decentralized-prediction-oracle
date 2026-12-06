@@ -9,30 +9,31 @@ Run a second node for consensus:
 Open http://127.0.0.1:5001 for the block explorer. Each node keeps its own RSA
 wallet in ledger/data/node-<port>.json to sign records it relays.
 """
+import argparse
 import base64
 import json
 import os
 import re
 import threading
-from argparse import ArgumentParser
-from time import time
+import time
 
 import requests
 from flask import Flask, Response, jsonify, render_template, request
 
 from eth import EthClient, EthError, decode_event_extra, decode_event_log, hex_to_int
 from ledger import (
-    Blockchain,
+    JuryChain,
     LedgerError,
     is_case_id,
     link_from_config,
     short_fingerprint,
     validate_document_static,
 )
-from wallet import load_node_wallet, make_tx, new_wallet
+from wallet import load_node_wallet, make_tx, create_wallet
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.normpath(os.path.join(HERE, '..', 'web', 'config.json'))
+LISTEN_HOST = '127.0.0.1'   # nodes serve the local machine only
 NODE_ADDRESS = re.compile(r'^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}$')
 ALLOWED_ORIGINS = frozenset({'http://127.0.0.1:8000', 'http://localhost:8000'})
 STATE_CHANGING_PATHS = frozenset({'/mine', '/nodes/register', '/nodes/resolve', '/transactions/new', '/documents/new'})
@@ -91,7 +92,7 @@ def fetch_peer_chain(peer):
 
 
 class LedgerNode:
-    """Holds one node's blockchain, Ethereum client, wallet, follower and miner state."""
+    """Holds one node's jury chain, Ethereum client, wallet, follower and miner state."""
 
     def __init__(self, config_path, wallet, eth_factory=EthClient, follow=True, mine_interval=1.0):
         self.config_path = config_path
@@ -101,7 +102,7 @@ class LedgerNode:
         self.follow = follow
         self.mine_interval = mine_interval
         self.lock = threading.Lock()
-        self.blockchain = None
+        self.jury_chain = None
         self.eth = None
         self.instance = None
         self.waiting_documents = {}   # (case_id, kind) -> {case_id, kind, content, added_at}
@@ -124,14 +125,13 @@ class LedgerNode:
             return False
 
         with self.lock:
-            if self.instance == link['instance'] and self.blockchain is not None:
+            if self.instance == link['instance'] and self.jury_chain is not None:
                 return False
-            peers = set(self.blockchain.nodes) if self.blockchain is not None else set()
-            eth = self.eth_factory(rpc_url)
-            bc = Blockchain(link, eth, node_id=self.node_id)
-            bc.nodes = peers
-            self.eth = eth
-            self.blockchain = bc
+            fresh = JuryChain(link, self.eth_factory(rpc_url), node_id=self.node_id)
+            if self.jury_chain is not None:
+                fresh.peers.update(self.jury_chain.peers)   # known peers survive a redeploy
+            self.eth = fresh.eth
+            self.jury_chain = fresh
             self.instance = link['instance']
             self.waiting_documents = {}
             return True
@@ -143,7 +143,7 @@ class LedgerNode:
             self.retry_waiting_documents()   # documents still wait for events that arrive through consensus
             return 0
         with self.lock:
-            bc = self.blockchain
+            bc = self.jury_chain
             eth = self.eth
             instance = self.instance
             if bc is None or eth is None:
@@ -188,10 +188,10 @@ class LedgerNode:
             }
             tx = make_tx(self.wallet, 'event', data)
             with self.lock:
-                if self.instance != instance or self.blockchain is None:
+                if self.instance != instance or self.jury_chain is None:
                     return added
                 try:
-                    self.blockchain.submit_transaction(tx)
+                    self.jury_chain.submit_transaction(tx)
                     added += 1
                 except LedgerError:
                     pass
@@ -201,10 +201,10 @@ class LedgerNode:
 
     def retry_waiting_documents(self):
         """Submits waiting documents whose required contract event has now been mirrored."""
-        now = time()
+        now = time.time()
         submitted = 0
         with self.lock:
-            if self.blockchain is None or not self.waiting_documents:
+            if self.jury_chain is None or not self.waiting_documents:
                 return 0
             expired = [k for k, v in self.waiting_documents.items() if now - v['added_at'] > WAITING_DOC_TTL]
             for k in expired:
@@ -212,7 +212,7 @@ class LedgerNode:
             if not self.waiting_documents:
                 return 0
             try:
-                st = self.blockchain.state(include_pending=True)
+                st = self.jury_chain.state(include_pending=True)
             except (LedgerError, EthError):
                 return 0
             for key, item in list(self.waiting_documents.items()):
@@ -225,7 +225,7 @@ class LedgerNode:
                     'content': item['content'],
                 })
                 try:
-                    self.blockchain.submit_transaction(tx)
+                    self.jury_chain.submit_transaction(tx)
                     submitted += 1
                 except LedgerError:
                     pass
@@ -242,9 +242,9 @@ class LedgerNode:
 
     def mine_if_pending(self):
         with self.lock:
-            if self.blockchain is None or not self.blockchain.transactions:
+            if self.jury_chain is None or not self.jury_chain.pending:
                 return None
-            return self.blockchain.mine()
+            return self.jury_chain.mine()
 
     def start_background(self):
         def _follow_loop():
@@ -316,15 +316,16 @@ def create_app(node):
                     response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
         return response
 
-    @app.route('/')
-    def index():
+    @app.get('/')
+    def explorer_page():
+        """Serves the block explorer."""
         return render_template('index.html')
 
-    @app.route('/status')
+    @app.get('/status')
     def status():
         node.reload_config_if_needed()
         with node.lock:
-            bc = node.blockchain
+            bc = node.jury_chain
             eth = node.eth
             instance = node.instance
             waiting = len(node.waiting_documents)
@@ -338,9 +339,9 @@ def create_app(node):
                     'eth_head': None,
                     'synced': False,
                     'waiting_documents': waiting,
-                }), 200
+                })
             length = len(bc.chain)
-            pending = len(bc.transactions)
+            pending = len(bc.pending)
             link = dict(bc.link)
             try:
                 mined_pos = bc.state(include_pending=False).last_pos
@@ -374,63 +375,70 @@ def create_app(node):
             'eth_head': eth_head,
             'synced': synced,
             'waiting_documents': waiting,
-        }), 200
+        })
 
-    @app.route('/chain')
-    def get_chain():
+    @app.get('/chain')
+    def chain_view():
+        """The whole chain with one digest per block and the result of a full validation."""
+        view = {'chain': [], 'length': 0, 'hashes': [], 'valid': False}
         with node.lock:
-            bc = node.blockchain
-            if bc is None:
-                return jsonify({'chain': [], 'length': 0, 'hashes': [], 'valid': False}), 200
-            return jsonify({
-                'chain': bc.chain,
-                'length': len(bc.chain),
-                'hashes': [bc.hash(b) for b in bc.chain],
-                'valid': bc.valid_chain(bc.chain),
-            }), 200
+            ledger = node.jury_chain
+            if ledger is not None:
+                blocks = ledger.chain
+                view = {
+                    'chain': blocks,
+                    'length': len(blocks),
+                    'hashes': list(map(ledger.block_digest, blocks)),
+                    'valid': ledger.verify_chain(blocks),
+                }
+            return jsonify(view)
 
-    @app.route('/transactions/get')
-    def get_transactions():
+    @app.get('/transactions/get')
+    def pending_view():
+        """Records that are verified but not yet sealed into a block."""
         with node.lock:
-            txs = list(node.blockchain.transactions) if node.blockchain is not None else []
-            return jsonify({'transactions': txs}), 200
+            ledger = node.jury_chain
+            waiting_records = [] if ledger is None else list(ledger.pending)
+            return jsonify({'transactions': waiting_records})
 
-    @app.route('/transactions/new', methods=['POST'])
-    def new_transaction():
-        tx = request.get_json(silent=True)
-        if not isinstance(tx, dict):
+    @app.post('/transactions/new')
+    def accept_record():
+        """Takes a signed record from a peer or a tool and queues it for the next block."""
+        record = request.get_json(silent=True)
+        if not isinstance(record, dict):
             return jsonify({'message': 'Rejected: send the transaction as a JSON object'}), 400
         with node.lock:
-            if node.blockchain is None:
+            ledger = node.jury_chain
+            if ledger is None:
                 return jsonify({'message': 'Rejected: node is waiting for deployment config'}), 503
             try:
-                block = node.blockchain.submit_transaction(tx)
+                height = ledger.submit_transaction(record)
             except (LedgerError, KeyError, TypeError, ValueError, AttributeError) as error:
                 return jsonify({'message': f'Rejected: {error}'}), 406
-        return jsonify({'message': f'Transaction will be added to block {block}'}), 201
+        return jsonify({'message': f'Transaction will be added to block {height}'}), 201
 
-    @app.route('/mine')
-    def mine():
+    @app.get('/mine')
+    def seal_now():
+        """Seals the pending pool into a block right away and reports the new block."""
         with node.lock:
-            if node.blockchain is None:
+            ledger = node.jury_chain
+            if ledger is None:
                 return jsonify({'message': 'Node is waiting for deployment config'}), 503
-            block = node.blockchain.mine()
-            block_hash = node.blockchain.hash(block)
-        return jsonify({
-            'message': 'New block created',
-            'block_number': block['block_number'],
-            'nonce': block['nonce'],
-            'previous_hash': block['previous_hash'],
-            'hash': block_hash,
-            'transactions': len(block['transactions']),
-        }), 200
+            sealed = ledger.mine()
+            digest = ledger.block_digest(sealed)
+        report = {'message': 'New block created'}
+        for field in ('block_number', 'nonce', 'previous_hash'):
+            report[field] = sealed[field]
+        report['hash'] = digest
+        report['transactions'] = len(sealed['transactions'])
+        return jsonify(report)
 
-    @app.route('/cases')
+    @app.get('/cases')
     def cases():
         with node.lock:
-            bc = node.blockchain
+            bc = node.jury_chain
             if bc is None:
-                return jsonify({'cases': {}, 'jurors': 0}), 200
+                return jsonify({'cases': {}, 'jurors': 0})
             st = bc.state()
             out = {}
             for case_id in sorted(st.cases, key=lambda cid: int(cid)):
@@ -446,12 +454,12 @@ def create_app(node):
                     'ledger_result': ev['ledger_result'],
                     'documents': _doc_meta(c['documents']),
                 }
-            return jsonify({'cases': out, 'jurors': len(st.jurors)}), 200
+            return jsonify({'cases': out, 'jurors': len(st.jurors)})
 
-    @app.route('/cases/<case_id>')
+    @app.get('/cases/<case_id>')
     def case_detail(case_id):
         with node.lock:
-            bc = node.blockchain
+            bc = node.jury_chain
             if bc is None:
                 return jsonify({'message': 'Case not found'}), 404
             st = bc.state()
@@ -480,12 +488,12 @@ def create_app(node):
                 'checks': ev['checks'],
                 'agrees': ev['agrees'],
                 'documents': _doc_meta(c['documents']),
-            }), 200
+            })
 
-    @app.route('/documents/<case_id>/<kind>')
+    @app.get('/documents/<case_id>/<kind>')
     def get_document(case_id, kind):
         with node.lock:
-            bc = node.blockchain
+            bc = node.jury_chain
             if bc is None:
                 return jsonify({'message': 'Document not found'}), 404
             st = bc.state()
@@ -535,7 +543,7 @@ def create_app(node):
             return jsonify({'message': 'Rejected: invalid case_id'}), 406
 
         with node.lock:
-            if node.blockchain is None or node.instance is None:
+            if node.jury_chain is None or node.instance is None:
                 return jsonify({'message': 'Node is waiting for deployment config'}), 409
             if inst != node.instance:
                 return jsonify({'message': 'Instance mismatch'}), 409
@@ -548,10 +556,10 @@ def create_app(node):
             return jsonify({'message': f'Rejected: {error}'}), 406
 
         with node.lock:
-            if node.blockchain is None or inst != node.instance:
+            if node.jury_chain is None or inst != node.instance:
                 return jsonify({'message': 'Instance mismatch'}), 409
             try:
-                st = node.blockchain.state(include_pending=True)
+                st = node.jury_chain.state(include_pending=True)
             except (LedgerError, EthError) as error:
                 return jsonify({'message': f'Ethereum node not reachable, try again: {error}'}), 503
             case = st.cases.get(case_id)
@@ -562,7 +570,7 @@ def create_app(node):
                     'case_id': case_id,
                     'kind': kind,
                     'content': content,
-                    'added_at': time(),
+                    'added_at': time.time(),
                 }
                 return jsonify({'status': 'waiting', 'message': 'Waiting for contract event to be mirrored'}), 202
 
@@ -572,7 +580,7 @@ def create_app(node):
                 'content': content,
             })
             try:
-                block = node.blockchain.submit_transaction(tx)
+                block = node.jury_chain.submit_transaction(tx)
             except LedgerError as error:
                 return jsonify({'message': f'Rejected: {error}'}), 406
             node.waiting_documents.pop((case_id, kind), None)
@@ -582,75 +590,99 @@ def create_app(node):
                 'block_number': block,
             }), 201
 
-    @app.route('/nodes/register', methods=['POST'])
-    def register_nodes():
-        raw = request.form.get('nodes', '')
-        if not raw:
+    def _peer_addresses():
+        """Reads the peer list from a form field or a JSON body as a list of host:port strings."""
+        given = request.form.get('nodes', '')
+        if not given:
             body = request.get_json(silent=True)
-            if isinstance(body, dict):
-                val = body.get('nodes', '')
-                if isinstance(val, list) and all(isinstance(v, str) for v in val):
-                    raw = ','.join(val)
-                else:
-                    raw = val if isinstance(val, str) else ''
-        nodes = [n.removeprefix('http://').rstrip('/') for n in raw.replace(' ', '').split(',') if n]
-        bad = [n for n in nodes if not NODE_ADDRESS.match(n) or not 0 < int(n.rsplit(':', 1)[1]) < 65536]
-        if not nodes or bad:
-            return jsonify({'message': 'Give nodes as host:port, separated by commas', 'rejected': bad}), 400
-        with node.lock:
-            if node.blockchain is None:
-                return jsonify({'message': 'Node is waiting for deployment config'}), 503
-            node.blockchain.nodes.update(nodes)
-            total = sorted(node.blockchain.nodes)
-        return jsonify({'message': 'Nodes have been added', 'total_nodes': total}), 200
+            given = body.get('nodes', '') if isinstance(body, dict) else ''
+            if isinstance(given, list) and all(isinstance(item, str) for item in given):
+                given = ','.join(given)
+            elif not isinstance(given, str):
+                given = ''
+        entries = (piece.replace(' ', '') for piece in given.split(','))
+        return [entry.removeprefix('http://').rstrip('/') for entry in entries if entry]
 
-    @app.route('/nodes/resolve')
-    def consensus():
+    def _bad_peer_address(address):
+        if NODE_ADDRESS.match(address) is None:
+            return True
+        port = int(address.rsplit(':', 1)[1])
+        return port <= 0 or port >= 65536
+
+    @app.post('/nodes/register')
+    def add_peers():
+        """Adds other ledger nodes to the peer set used for consensus."""
+        addresses = _peer_addresses()
+        rejected = list(filter(_bad_peer_address, addresses))
+        if rejected or not addresses:
+            return jsonify({'message': 'Give nodes as host:port, separated by commas', 'rejected': rejected}), 400
         with node.lock:
-            if node.blockchain is None:
-                return jsonify({'message': 'Node is waiting for deployment config', 'length': 0}), 503
-            peers = sorted(node.blockchain.nodes)
-        chains = [chain for chain in map(fetch_peer_chain, peers) if chain is not None]
+            ledger = node.jury_chain
+            if ledger is None:
+                return jsonify({'message': 'Node is waiting for deployment config'}), 503
+            ledger.peers.update(addresses)
+            known = sorted(ledger.peers)
+        return jsonify({'message': 'Nodes have been added', 'total_nodes': known})
+
+    @app.get('/nodes/resolve')
+    def run_consensus():
+        """Downloads every peer's chain and adopts a better one if there is any.
+
+        The downloads run without the lock so the node keeps serving while peers answer.
+        """
+        not_ready = {'message': 'Node is waiting for deployment config', 'length': 0}
         with node.lock:
-            if node.blockchain is None:
-                return jsonify({'message': 'Node is waiting for deployment config', 'length': 0}), 503
+            if node.jury_chain is None:
+                return jsonify(not_ready), 503
+            peer_list = sorted(node.jury_chain.peers)
+        peer_chains = []
+        for peer in peer_list:
+            fetched = fetch_peer_chain(peer)
+            if fetched is not None:
+                peer_chains.append(fetched)
+        with node.lock:
+            ledger = node.jury_chain
+            if ledger is None:
+                return jsonify(not_ready), 503
             try:
-                replaced = node.blockchain.resolve_conflicts(chains)
+                swapped = ledger.adopt_better_chain(peer_chains)
             except (LedgerError, EthError) as error:
                 return jsonify({'message': f'Ethereum node not reachable, try again: {error}'}), 503
-            length = len(node.blockchain.chain)
-        return jsonify({
-            'message': 'Our chain was replaced' if replaced else 'Our chain is authoritative',
-            'length': length,
-        }), 200
+            verdict = 'Our chain was replaced' if swapped else 'Our chain is authoritative'
+            return jsonify({'message': verdict, 'length': len(ledger.chain)})
 
     return app
 
 
-def main():
-    parser = ArgumentParser(description='Run a linked jury ledger node.')
-    parser.add_argument('-p', '--port', default=5001, type=int)
-    parser.add_argument('--config', default=DEFAULT_CONFIG, help='Path to web/config.json')
-    parser.add_argument('--no-follow', action='store_true', help='Disable automatic Ethereum log following')
-    parser.add_argument('--mine-interval', default=1.0, type=float, help='Seconds between auto-mining checks')
-    args = parser.parse_args()
+def read_options(argv=None):
+    """Command line options of a ledger node."""
+    cli = argparse.ArgumentParser(description='Run a linked jury ledger node.')
+    cli.add_argument('-p', '--port', type=int, default=5001)
+    cli.add_argument('--config', default=DEFAULT_CONFIG, help='Path to web/config.json')
+    cli.add_argument('--no-follow', action='store_true', help='Disable automatic Ethereum log following')
+    cli.add_argument('--mine-interval', type=float, default=1.0, help='Seconds between auto-mining checks')
+    return cli.parse_args(argv)
 
-    wallet_path = os.path.join(HERE, 'data', f'node-{args.port}.json')
+
+def node_wallet(port):
+    """This node's stored wallet, or a throwaway one if the data folder cannot be used."""
     try:
-        wallet = load_node_wallet(wallet_path)
+        return load_node_wallet(os.path.join(HERE, 'data', f'node-{port}.json'))
     except OSError:
-        wallet = new_wallet()
+        return create_wallet()
 
+
+def main():
+    options = read_options()
     node = LedgerNode(
-        config_path=args.config,
-        wallet=wallet,
-        follow=not args.no_follow,
-        mine_interval=args.mine_interval,
+        config_path=options.config,
+        wallet=node_wallet(options.port),
+        follow=not options.no_follow,
+        mine_interval=options.mine_interval,
     )
     node.start_background()
-    app = create_app(node)
     try:
-        app.run(host='127.0.0.1', port=args.port, debug=False, threaded=True)
+        create_app(node).run(host=LISTEN_HOST, port=options.port, debug=False, threaded=True)
     finally:
         node.stop_background()
 

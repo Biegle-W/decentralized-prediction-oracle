@@ -26,8 +26,8 @@ from eth import (
 )
 from ledger import (
     DISPUTE_BOND,
-    MINING_DIFFICULTY,
-    Blockchain,
+    POW_DIFFICULTY,
+    JuryChain,
     LedgerError,
     compute_jury_draw,
     compute_vote_commitment,
@@ -36,7 +36,7 @@ from ledger import (
     sha256_bytes_hex,
 )
 from node import LedgerNode, create_app
-from wallet import make_tx, new_wallet
+from wallet import make_tx, create_wallet
 
 # Fixed Ethereum addresses and keys for deterministic tests.
 CHAIN_ID = 31337
@@ -54,8 +54,8 @@ TRADER_2 = '0x' + 'a6' * 20
 JUROR_ADDRS = [f'0x{0xb0 + i:02x}' + f'{i:02x}' * 19 for i in range(13)]
 
 LINK = make_link(CHAIN_ID, INSTANCE, REGISTRY_ADDR, ORACLE_ADDR, MARKET_ADDR)
-RELAYER = new_wallet()
-RELAYER_2 = new_wallet()
+RELAYER = create_wallet()
+RELAYER_2 = create_wallet()
 
 
 def fixed_bytes32(label):
@@ -357,7 +357,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth)
         fixtures = play_disputed_case(eth)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
 
         bc.submit_transaction(make_tx(RELAYER, 'document', {
@@ -368,7 +368,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         }))
         bc.mine()
 
-        self.assertTrue(bc.valid_chain(bc.chain))
+        self.assertTrue(bc.verify_chain(bc.chain))
         st = bc.state()
         self.assertEqual(len(st.jurors), 13)
         ev = st.evaluate_case('1', eth)
@@ -389,7 +389,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         # Forged arg
         bad_arg = copy.deepcopy(valid_tx['body']['data'])
         bad_arg['args']['wallet'] = JUROR_ADDRS[1]
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         with self.assertRaisesRegex(LedgerError, 'do not match Ethereum log'):
             bc.submit_transaction(make_tx(RELAYER, 'event', bad_arg))
 
@@ -440,7 +440,7 @@ class MirrorAndValidationTests(unittest.TestCase):
             {'wallet': JUROR_ADDRS[0], 'identityCommitment': fixed_bytes32('fail-j0')},
         )], status=0)
         tx = build_event_tx(eth, logs[0])
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         with self.assertRaisesRegex(LedgerError, 'failed'):
             bc.submit_transaction(tx)
 
@@ -454,7 +454,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         tx1 = build_event_tx(eth, logs1[0])
         tx2 = build_event_tx(eth, logs2[0])
 
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         # Skipping the very first event
         with self.assertRaisesRegex(LedgerError, 'Skipped'):
             bc.submit_transaction(tx1)
@@ -474,7 +474,7 @@ class MirrorAndValidationTests(unittest.TestCase):
             bc.submit_transaction(tx0)
         bc.submit_transaction(tx2)
         bc.mine()
-        self.assertTrue(bc.valid_chain(bc.chain))
+        self.assertTrue(bc.verify_chain(bc.chain))
 
     def test_unknown_events_ignored_by_gap_rule(self):
         eth = FakeEth()
@@ -484,11 +484,11 @@ class MirrorAndValidationTests(unittest.TestCase):
         eth.add_tx(OTHER_ADDR, [{'address': OTHER_ADDR, 'topics': [fixed_bytes32('Other()')], 'data': '0x'}])
         _, _, _, logs1 = eth.add_tx(REGISTRY_ADDR, [('registry', 'JurorRegistered', {'wallet': JUROR_ADDRS[1], 'identityCommitment': fixed_bytes32('u1')})])
 
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         bc.submit_transaction(build_event_tx(eth, logs0[0]))
         bc.submit_transaction(build_event_tx(eth, logs1[0]))
         bc.mine()
-        self.assertTrue(bc.valid_chain(bc.chain))
+        self.assertTrue(bc.verify_chain(bc.chain))
         self.assertEqual(len(bc.state().jurors), 2)
 
     def test_extra_mismatch_rejected_and_wrapper_call_empty_extra(self):
@@ -502,7 +502,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         valid_tx = build_event_tx(eth, logs[0])
         bad_data = copy.deepcopy(valid_tx['body']['data'])
         bad_data['extra']['question'] = 'Tampered question?'
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         with self.assertRaisesRegex(LedgerError, 'Extra fields do not match'):
             bc.submit_transaction(make_tx(RELAYER, 'event', bad_data))
 
@@ -513,7 +513,7 @@ class MirrorAndValidationTests(unittest.TestCase):
         self.assertEqual(wrap_tx['body']['data']['extra'], {})
         bc.submit_transaction(wrap_tx)
         bc.mine()
-        self.assertTrue(bc.valid_chain(bc.chain))
+        self.assertTrue(bc.verify_chain(bc.chain))
 
 
 class IndependentChecksTests(unittest.TestCase):
@@ -523,7 +523,7 @@ class IndependentChecksTests(unittest.TestCase):
         setup_jurors(eth)
         # Pass an intentionally wrong jury list.
         play_disputed_case(eth, override_draw=JUROR_ADDRS[:10])
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
         ev = bc.state().evaluate_case('1', eth)
         self.assertEqual(ev['checks']['draw']['status'], 'mismatch')
@@ -533,7 +533,7 @@ class IndependentChecksTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth)
         play_disputed_case(eth, bad_seal_index=3)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
         ev = bc.state().evaluate_case('1', eth)
         self.assertEqual(ev['checks']['votes']['status'], 'mismatch')
@@ -544,7 +544,7 @@ class IndependentChecksTests(unittest.TestCase):
         eth2 = FakeEth()
         setup_jurors(eth2)
         play_disputed_case(eth2)
-        bc2 = Blockchain(LINK, eth2)
+        bc2 = JuryChain(LINK, eth2)
         mirror_all(bc2, eth2)
         state = bc2.state()
         self.assertEqual(state.evaluate_case('1', eth2)['checks']['votes']['status'], 'ok')
@@ -612,7 +612,7 @@ class IndependentChecksTests(unittest.TestCase):
         eth.add_tx(ORACLE_ADDR, [('oracle', 'LLMProposed', {'id': '6', 'answer': 'Yes', 'confidence': '95', 'attestation': att6, 'signer': RESOLVER})])
         eth.add_tx(ORACLE_ADDR, [('oracle', 'Resolved', {'id': '6', 'outcome': 'No', 'reason': 'LLMUnchallenged'})])
 
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
         st = bc.state()
         for cid in ('1', '2', '3', '4', '5'):
@@ -633,7 +633,7 @@ class IndependentChecksTests(unittest.TestCase):
             expected_outcome='Yes', expected_reason='PanelAgreement',
             claim_bond=False, forfeit_bond=False,
         )
-        bc1 = Blockchain(LINK, eth1)
+        bc1 = JuryChain(LINK, eth1)
         mirror_all(bc1, eth1)
         ev1 = bc1.state().evaluate_case('1', eth1)
         self.assertEqual(ev1['checks']['bond']['status'], 'mismatch')
@@ -643,7 +643,7 @@ class IndependentChecksTests(unittest.TestCase):
         eth2 = FakeEth()
         setup_jurors(eth2)
         play_disputed_case(eth2, case_id=1, override_payout=12345)
-        bc2 = Blockchain(LINK, eth2)
+        bc2 = JuryChain(LINK, eth2)
         mirror_all(bc2, eth2)
         ev2 = bc2.state().evaluate_case('1', eth2)
         self.assertEqual(ev2['checks']['payouts']['status'], 'mismatch')
@@ -657,7 +657,7 @@ class IndependentChecksTests(unittest.TestCase):
         eth3.add_tx(ORACLE_ADDR, [('oracle', 'LLMProposed', {'id': '1', 'answer': 'No', 'confidence': '90', 'attestation': att, 'signer': RESOLVER})])
         eth3.add_tx(ORACLE_ADDR, [('oracle', 'Resolved', {'id': '1', 'outcome': 'No', 'reason': 'LLMUnchallenged'})])
         eth3.add_tx(MARKET_ADDR, [('market', 'Claimed', {'caseId': '1', 'trader': TRADER_1, 'amount': str(2 * 10**18)})])
-        bc3 = Blockchain(LINK, eth3)
+        bc3 = JuryChain(LINK, eth3)
         mirror_all(bc3, eth3)
         ev3 = bc3.state().evaluate_case('1', eth3)
         self.assertEqual(ev3['checks']['payouts']['status'], 'ok')
@@ -669,7 +669,7 @@ class DocumentArchiveTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth)
         fixtures = play_disputed_case(eth)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
 
         # Document before its event is mirrored must be rejected on ledger submit.
         with self.assertRaisesRegex(LedgerError, 'not been mirrored'):
@@ -713,15 +713,15 @@ class DocumentArchiveTests(unittest.TestCase):
                 'case_id': '1', 'kind': 'llm_transcript', 'content': fixtures['transcript_json'],
             }))
         bc.mine()
-        self.assertTrue(bc.valid_chain(bc.chain))
+        self.assertTrue(bc.verify_chain(bc.chain))
 
         # A longer valid chain with the same events but without the archived documents is refused.
-        no_docs = Blockchain(LINK, eth, 'no-docs')
+        no_docs = JuryChain(LINK, eth, 'no-docs')
         mirror_all(no_docs, eth)
         while len(no_docs.chain) <= len(bc.chain):
             no_docs.mine()
-        self.assertTrue(bc.valid_chain(no_docs.chain))
-        self.assertFalse(bc.resolve_conflicts([no_docs.chain]))
+        self.assertTrue(bc.verify_chain(no_docs.chain))
+        self.assertFalse(bc.adopt_better_chain([no_docs.chain]))
         self.assertIn('llm_transcript', bc.state().cases['1']['documents'])
 
     def test_real_case_2_transcript_canonical_json(self):
@@ -744,25 +744,25 @@ class ChainPoWAndConsensusTests(unittest.TestCase):
     def test_pow_tamper_genesis_link_and_signatures(self):
         eth = FakeEth()
         setup_jurors(eth, count=2)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
 
         # Proof of work
-        self.assertTrue(bc.hash(bc.chain[1]).startswith('0' * MINING_DIFFICULTY))
+        self.assertTrue(bc.block_digest(bc.chain[1]).startswith('0' * POW_DIFFICULTY))
         bad_nonce = copy.deepcopy(bc.chain)
-        while bc.valid_proof(bad_nonce[1]):
+        while bc.meets_target(bad_nonce[1]):
             bad_nonce[1]['nonce'] += 1
-        self.assertFalse(bc.valid_chain(bad_nonce))
+        self.assertFalse(bc.verify_chain(bad_nonce))
 
         # Tampered tx
         tampered = copy.deepcopy(bc.chain)
         tampered[1]['transactions'][0]['body']['data']['args']['wallet'] = JUROR_ADDRS[5]
-        self.assertFalse(bc.valid_chain(tampered))
+        self.assertFalse(bc.verify_chain(tampered))
 
         # Different deployment link in genesis is invalid
         other_link = make_link(CHAIN_ID, 'ffffffffffffffffffffffffffffffff', REGISTRY_ADDR, ORACLE_ADDR, MARKET_ADDR)
-        other_bc = Blockchain(other_link, eth)
-        self.assertFalse(other_bc.valid_chain(bc.chain))
+        other_bc = JuryChain(other_link, eth)
+        self.assertFalse(other_bc.verify_chain(bc.chain))
 
         # Bad signature and malformed tx rejected
         _, _, _, logs2 = eth.add_tx(REGISTRY_ADDR, [('registry', 'JurorRegistered', {'wallet': JUROR_ADDRS[2], 'identityCommitment': fixed_bytes32('j2')})])
@@ -780,19 +780,19 @@ class ChainPoWAndConsensusTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth, count=3)
 
-        node_a = Blockchain(LINK, eth, 'node-a')
+        node_a = JuryChain(LINK, eth, 'node-a')
         mirror_all(node_a, eth, wallet=RELAYER, mine=True)
 
-        node_b = Blockchain(LINK, eth, 'node-b')
-        self.assertTrue(node_b.resolve_conflicts([node_a.chain]))
+        node_b = JuryChain(LINK, eth, 'node-b')
+        self.assertTrue(node_b.adopt_better_chain([node_a.chain]))
         self.assertEqual(node_b.chain, node_a.chain)
 
         # Longer valid chain of reward-only blocks that drops the mirrored events is refused.
-        empty = Blockchain(LINK, eth, 'node-c')
+        empty = JuryChain(LINK, eth, 'node-c')
         for _ in range(len(node_a.chain)):
             empty.mine()
-        self.assertTrue(node_b.valid_chain(empty.chain))
-        self.assertFalse(node_b.resolve_conflicts([empty.chain]))
+        self.assertTrue(node_b.verify_chain(empty.chain))
+        self.assertFalse(node_b.adopt_better_chain([empty.chain]))
         self.assertEqual(node_b.chain, node_a.chain)
 
         # Longer chain with a forged record (even with valid proof of work) is refused.
@@ -814,10 +814,10 @@ class ChainPoWAndConsensusTests(unittest.TestCase):
                 node_a.chain[1]['transactions'][-1],
             ],
             'nonce': 0,
-            'previous_hash': node_a.hash(node_a.chain[-1]),
+            'previous_hash': node_a.block_digest(node_a.chain[-1]),
         })
-        node_a.proof_of_work(forged_chain[-1])
-        self.assertFalse(node_b.resolve_conflicts([forged_chain]))
+        node_a.seal_block(forged_chain[-1])
+        self.assertFalse(node_b.adopt_better_chain([forged_chain]))
         self.assertEqual(len(node_b.chain), 2)
 
 
@@ -943,7 +943,7 @@ class NodeApiAndCheckCliTests(unittest.TestCase):
             # Config instance change resets chain and clears waiting documents
             self._write_config(cfg_path, 'fedcba9876543210fedcba9876543210')
             self.assertTrue(node.reload_config_if_needed())
-            self.assertEqual(len(node.blockchain.chain), 1)
+            self.assertEqual(len(node.jury_chain.chain), 1)
             self.assertEqual(node.instance, 'fedcba9876543210fedcba9876543210')
 
     def test_two_node_consensus_and_five_demo_cases(self):
@@ -1117,7 +1117,7 @@ class InputAndFailureTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth)
         play_disputed_case(eth)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
 
         class NoBlocks:
@@ -1135,7 +1135,7 @@ class InputAndFailureTests(unittest.TestCase):
         eth = FakeEth()
         setup_jurors(eth)
         fixtures = play_disputed_case(eth)
-        bc = Blockchain(LINK, eth)
+        bc = JuryChain(LINK, eth)
         mirror_all(bc, eth)
         doc = json.loads(fixtures['transcript_json'])
         doc['signer'] = '0x' + '11' * 20      # outside the hash, so only this check can catch it

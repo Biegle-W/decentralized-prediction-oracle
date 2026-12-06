@@ -1,9 +1,10 @@
 """Jury ledger: a proof of work chain linked to the Ethereum oracle contracts.
 
-Adapted from the course's base blockchain code: blocks with SHA-256 links, proof of work
-(difficulty 3), RSA-signed transactions, a fixed mining reward per block, full chain
-validation on replay, and longest valid chain consensus (a longer chain must keep every
-record this node already holds).
+The design follows the concepts taught with the course's base blockchain code (hash linked
+blocks, proof of work, signed transactions, a mining reward and longest valid chain
+consensus); the implementation here is our own. Proof of work uses difficulty 3, every
+chain is validated by a full replay, and a longer chain is adopted only if it keeps every
+record this node already holds.
 
 Each chain is bound by its genesis block to one deployment (chain_id, instance and the
 three contract addresses). It stores two transaction types:
@@ -18,18 +19,17 @@ sealed vote commitments, final outcome and reason, dispute bond settlement, and 
 payouts, and reports whether the contract and the ledger agree.
 """
 import base64
-import binascii
-import hashlib
+import itertools
 import json
-import re
 import math
-from collections import OrderedDict
+import re
+import time
 from functools import lru_cache
-from time import time
+from hashlib import sha256
 
 from Crypto.Hash import SHA256
 from Crypto.PublicKey import RSA
-from Crypto.Signature import PKCS1_v1_5
+from Crypto.Signature import pkcs1_15
 
 from eth import (
     ANSWERS,
@@ -48,9 +48,9 @@ from eth import (
     keccak256_hex,
 )
 
-MINING_SENDER = 'The Blockchain'
-MINING_REWARD = 1
-MINING_DIFFICULTY = 3
+REWARD_SENDER = 'The Blockchain'   # sender name written into every reward record
+BLOCK_REWARD = 1                   # paid to the node that seals a block
+POW_DIFFICULTY = 3                 # leading hex zeros a block digest must have
 PANEL_SIZE = 5
 JURY_SIZE = 10
 CERTIFY = 4
@@ -77,7 +77,7 @@ class LedgerError(Exception):
 
 
 def sha256_bytes_hex(raw):
-    return hashlib.sha256(raw).hexdigest()
+    return sha256(raw).hexdigest()
 
 
 def sha256_hex(text):
@@ -149,45 +149,67 @@ def reward_tx(recipient):
     return {
         'body': {
             'type': 'reward',
-            'sender_public_key': MINING_SENDER,
-            'data': {'recipient': recipient, 'amount': MINING_REWARD},
+            'sender_public_key': REWARD_SENDER,
+            'data': {'recipient': recipient, 'amount': BLOCK_REWARD},
         },
         'signature': '',
     }
 
 
+HEX_PAIRS = re.compile(r'(?:[0-9A-Fa-f]{2})*')
+
+
+def _hex_to_bytes(text):
+    """Strict hex decoding: whole byte pairs only, no spaces or prefixes."""
+    if not HEX_PAIRS.fullmatch(text):
+        raise ValueError('Not a hex string')
+    return bytes.fromhex(text)
+
+
 @lru_cache(maxsize=128)
-def _import_public_key(key_hex):
-    key = RSA.importKey(binascii.unhexlify(key_hex))
+def _sender_key(key_hex):
+    """Loads a sender's public key from hex encoded DER. Private keys are refused."""
+    key = RSA.import_key(_hex_to_bytes(key_hex))
     if key.has_private():
         raise ValueError('Private key not allowed as sender')
     return key
 
 
-def tx_body(tx_type, sender_public_key, data):
+def tx_body(tx_type, sender_key_hex, data):
     """The signed part of a transaction, in deterministic key order."""
-    return OrderedDict([
-        ('type', tx_type),
-        ('sender_public_key', sender_public_key),
-        ('data', OrderedDict(sorted(data.items()))),
-    ])
+    return {
+        'type': tx_type,
+        'sender_public_key': sender_key_hex,
+        'data': dict(sorted(data.items())),
+    }
+
+
+def sorted_json(value):
+    """JSON text with object keys in sorted order, so equal values always give equal text."""
+    return json.dumps(value, sort_keys=True)
+
+
+def _body_digest(body):
+    """SHA-256 object over the sorted key JSON of a transaction body."""
+    return SHA256.new(sorted_json(body).encode('utf-8'))
 
 
 def sign(body, private_key_hex):
-    key = RSA.importKey(binascii.unhexlify(private_key_hex))
-    h = SHA256.new(json.dumps(body, sort_keys=True).encode('utf-8'))
-    return binascii.hexlify(PKCS1_v1_5.new(key).sign(h)).decode('ascii')
+    """Signs a transaction body with an RSA private key and returns the signature as hex."""
+    signer = pkcs1_15.new(RSA.import_key(_hex_to_bytes(private_key_hex)))
+    return signer.sign(_body_digest(body)).hex()
 
 
 def verify_signature(body, signature):
+    """True if signature is the sender's RSA signature over the body."""
     try:
-        if not isinstance(signature, str) or not isinstance(body.get('sender_public_key'), str):
+        sender = body.get('sender_public_key')
+        if not isinstance(signature, str) or not isinstance(sender, str):
             return False
-        key = _import_public_key(body['sender_public_key'])
-        h = SHA256.new(json.dumps(body, sort_keys=True).encode('utf-8'))
-        return PKCS1_v1_5.new(key).verify(h, binascii.unhexlify(signature))
-    except (ValueError, TypeError, binascii.Error):
+        pkcs1_15.new(_sender_key(sender)).verify(_body_digest(body), _hex_to_bytes(signature))
+    except (ValueError, TypeError):
         return False
+    return True
 
 
 def is_case_id(value):
@@ -253,7 +275,7 @@ def validate_document_static(case_id, kind, content):
         raise LedgerError('Dispute evidence exceeds 64 KiB limit')
     try:
         raw = base64.b64decode(content.encode('ascii'), validate=True)
-    except (ValueError, UnicodeEncodeError, binascii.Error) as exc:
+    except (ValueError, UnicodeEncodeError) as exc:
         raise LedgerError(f'Dispute evidence is not valid base64: {exc}') from exc
     if len(raw) > MAX_EVIDENCE_BYTES:
         raise LedgerError('Dispute evidence exceeds 64 KiB limit')
@@ -860,100 +882,132 @@ class State:
         return {'status': 'ok', 'reason': f'{claims_checked} payout(s) match market rules'}
 
 
-class Blockchain:
-    """Linked jury ledger blockchain with proof of work, full replay validation and consensus."""
+def block_digest(block):
+    """SHA-256 of the whole block, taken over its JSON text with sorted keys."""
+    return sha256_hex(sorted_json(block))
+
+
+def meets_target(block, difficulty=POW_DIFFICULTY):
+    """Proof of work rule: the block digest must begin with `difficulty` hex zeros."""
+    return block_digest(block).startswith('0' * difficulty)
+
+
+def _is_plain_int(value):
+    return type(value) is int
+
+
+def _block_fields_ok(block, number):
+    """Checks the keys and field types of one block that claims position `number`."""
+    if not isinstance(block, dict) or set(block) != BLOCK_KEYS:
+        return False
+    if not _is_plain_int(block['block_number']) or block['block_number'] != number:
+        return False
+    stamp = block['timestamp']
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+        return False
+    records = block['transactions']
+    return _is_plain_int(block['nonce']) and isinstance(records, list) and len(records) > 0
+
+
+def _records_ok(records):
+    """A block holds signed records followed by exactly one standard reward record."""
+    *signed, reward = records
+    payout = reward['body']['data']
+    if not isinstance(payout['recipient'], str) or not _is_plain_int(payout['amount']):
+        return False
+    if reward != reward_tx(payout['recipient']):
+        return False
+    return all(isinstance(tx, dict) and tx['body']['type'] != 'reward' for tx in signed)
+
+
+class JuryChain:
+    """The jury ledger chain: sealed blocks, a pending pool, full replay checks and consensus."""
+
+    # Errors that mean a chain received from a peer is malformed or fails replay.
+    BAD_CHAIN_ERRORS = (LedgerError, EthError, KeyError, TypeError, ValueError, AttributeError,
+                        IndexError, RecursionError)
+
+    block_digest = staticmethod(block_digest)
+    meets_target = staticmethod(meets_target)
 
     def __init__(self, link, eth, node_id='node'):
         self.genesis = make_genesis(link)
         self.link = self.genesis['link']
         self.eth = eth
         self.node_id = node_id
-        self.transactions = []
         self.chain = [json.loads(json.dumps(self.genesis))]
-        self.nodes = set()
+        self.pending = []      # verified records waiting for the next block
+        self.peers = set()     # host:port of other ledger nodes
 
-    # ---- blocks and proof of work ----
+    @property
+    def next_height(self):
+        """Number the next sealed block will carry (the genesis block is number 1)."""
+        return 1 + len(self.chain)
 
-    @staticmethod
-    def hash(block):
-        """SHA-256 of the whole block."""
-        return sha256_hex(json.dumps(block, sort_keys=True))
+    # ---- sealing blocks ----
 
-    @classmethod
-    def valid_proof(cls, block, difficulty=MINING_DIFFICULTY):
-        """Proof of work: the block hash must start with `difficulty` hex zeros."""
-        return cls.hash(block)[:difficulty] == '0' * difficulty
-
-    def proof_of_work(self, block):
-        block['nonce'] = 0
-        while not self.valid_proof(block):
-            block['nonce'] += 1
-        return block['nonce']
+    def seal_block(self, block):
+        """Searches nonces from zero until the block meets the proof of work target."""
+        for nonce in itertools.count():
+            block['nonce'] = nonce
+            if meets_target(block):
+                return nonce
 
     def mine(self):
-        block = {
-            'block_number': len(self.chain) + 1,
-            'timestamp': time(),
-            'transactions': self.transactions + [reward_tx(self.node_id)],
+        """Seals every pending record plus this node's reward into a new block on the tip."""
+        tip = self.chain[-1]
+        sealed = {
+            'block_number': self.next_height,
+            'timestamp': time.time(),
+            'transactions': [*self.pending, reward_tx(self.node_id)],
             'nonce': 0,
-            'previous_hash': self.hash(self.chain[-1]),
+            'previous_hash': block_digest(tip),
         }
-        self.proof_of_work(block)
-        self.transactions = []
-        self.chain.append(block)
-        return block
+        self.seal_block(sealed)
+        self.chain.append(sealed)
+        self.pending = []
+        return sealed
 
-    # ---- state, validation and consensus ----
+    # ---- replay ----
 
     def state(self, chain=None, include_pending=False):
-        """Replays the chain (and optionally pending txs) against Ethereum and returns State."""
-        st = State(self.link)
-        chain = self.chain if chain is None else chain
-        for block in chain[1:]:
-            for tx in block['transactions'][:-1]:
-                st.apply(tx, block['block_number'], self.eth)
+        """Replays the chain (and optionally the pending pool) against Ethereum and returns State."""
+        blocks = self.chain if chain is None else chain
+        replay = State(self.link)
+        for block in blocks[1:]:
+            *signed, _reward = block['transactions']   # the last record is the reward
+            for tx in signed:
+                replay.apply(tx, block['block_number'], self.eth)
         if include_pending:
-            next_height = len(chain) + 1
-            for tx in self.transactions:
-                st.apply(tx, next_height, self.eth)
-        return st
+            for tx in self.pending:
+                replay.apply(tx, len(blocks) + 1, self.eth)
+        return replay
 
     def submit_transaction(self, tx):
-        """Adds a signed event or document transaction to the pending pool if valid."""
-        st = self.state(include_pending=True)
-        st.apply(tx, len(self.chain) + 1, self.eth)
-        self.transactions.append(tx)
-        return len(self.chain) + 1
+        """Checks a signed event or document record on top of the pending pool and queues it."""
+        height = self.next_height
+        self.state(include_pending=True).apply(tx, height, self.eth)
+        self.pending.append(tx)
+        return height
 
-    def valid_chain(self, chain):
-        """Validates genesis link, block links, proof of work, rewards and every replayed tx."""
+    # ---- validation and consensus ----
+
+    def verify_chain(self, chain):
+        """Checks genesis, block fields, hash links, proof of work, rewards and every replayed record."""
         try:
-            if not isinstance(chain, list) or not chain or self.hash(chain[0]) != self.hash(self.genesis):
+            if not isinstance(chain, list) or not chain:
                 return False
-            for i in range(1, len(chain)):
-                block, last = chain[i], chain[i - 1]
-                if not isinstance(block, dict) or set(block) != BLOCK_KEYS:
+            if block_digest(chain[0]) != block_digest(self.genesis):
+                return False
+            for number, (parent, block) in enumerate(zip(chain, chain[1:]), start=2):
+                if not _block_fields_ok(block, number):
                     return False
-                if type(block['block_number']) is not int or block['block_number'] != i + 1:
+                if block['previous_hash'] != block_digest(parent) or not meets_target(block):
                     return False
-                ts = block['timestamp']
-                if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts):
-                    return False
-                if type(block['nonce']) is not int or not isinstance(block['transactions'], list) \
-                        or not block['transactions']:
-                    return False
-                if block['previous_hash'] != self.hash(last) or not self.valid_proof(block):
-                    return False
-                txs = block['transactions']
-                recipient = txs[-1]['body']['data']['recipient']
-                if not isinstance(recipient, str) or txs[-1] != reward_tx(recipient) \
-                        or type(txs[-1]['body']['data']['amount']) is not int:
-                    return False
-                if any(not isinstance(tx, dict) or tx['body']['type'] == 'reward' for tx in txs[:-1]):
+                if not _records_ok(block['transactions']):
                     return False
             self.state(chain)
-        except (LedgerError, EthError, KeyError, TypeError, ValueError, AttributeError, IndexError,
-                RecursionError):
+        except self.BAD_CHAIN_ERRORS:
             return False
         return True
 
@@ -973,32 +1027,43 @@ class Blockchain:
                     return False
         return True
 
-    def resolve_conflicts(self, neighbour_chains):
-        """Consensus: adopt the longest valid chain from neighbours that keeps every record we hold.
+    def _replayed_if_acceptable(self, candidate, longer_than):
+        """Returns the replayed state of a peer chain that is long enough and valid, else None."""
+        if not isinstance(candidate, list) or len(candidate) <= longer_than:
+            return None
+        if not self.verify_chain(candidate):
+            return None
+        try:
+            return self.state(candidate)
+        except (LedgerError, EthError):
+            return None
+
+    def _switch_to(self, chain):
+        """Makes `chain` our chain and carries over the pending records that still apply."""
+        carried, self.pending = self.pending, []
+        self.chain = chain
+        replay = self.state()
+        for tx in carried:
+            try:
+                replay.apply(tx, self.next_height, self.eth)
+            except LedgerError:
+                continue
+            self.pending.append(tx)
+
+    def adopt_better_chain(self, peer_chains):
+        """Consensus: take the longest valid peer chain that keeps every record we hold.
 
         A longer chain that leaves out a mirrored event or an archived document is refused.
-        Still-valid pending txs are kept.
+        Returns True if our chain was swapped for a peer's chain.
         """
-        new_chain = None
-        max_length = len(self.chain)
         ours = self.state()
-        for chain in neighbour_chains:
-            if not (isinstance(chain, list) and len(chain) > max_length and self.valid_chain(chain)):
-                continue
-            try:
-                theirs = self.state(chain)
-            except (LedgerError, EthError):
-                continue
-            if self.keeps_records(ours, theirs):
-                max_length, new_chain = len(chain), chain
-        if new_chain:
-            pending, self.chain, self.transactions = self.transactions, new_chain, []
-            st = self.state()
-            for tx in pending:
-                try:
-                    st.apply(tx, len(self.chain) + 1, self.eth)
-                    self.transactions.append(tx)
-                except LedgerError:
-                    pass
-            return True
-        return False
+        best = None
+        for candidate in peer_chains:
+            bar = len(self.chain if best is None else best)
+            theirs = self._replayed_if_acceptable(candidate, bar)
+            if theirs is not None and self.keeps_records(ours, theirs):
+                best = candidate
+        if best is None:
+            return False
+        self._switch_to(best)
+        return True

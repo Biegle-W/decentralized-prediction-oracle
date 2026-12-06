@@ -3,46 +3,51 @@
 Each node generates its own RSA key pair (no shared secret file) to sign the
 contract events and archived documents it relays to the Python chain.
 """
-import binascii
 import json
 import os
 
-import Crypto.Random
 from Crypto.PublicKey import RSA
 
 from ledger import sign, tx_body
 
+KEY_BITS = 1024
 
-def new_wallet():
+
+def _der_hex(key):
+    """Hex text of a key in DER form, the format used in wallet files and in records."""
+    return key.export_key(format='DER').hex()
+
+
+def create_wallet():
     """Generates a new 1024-bit RSA key pair encoded as DER hex strings."""
-    key = RSA.generate(1024, Crypto.Random.new().read)
-    return {
-        'private_key': binascii.hexlify(key.exportKey(format='DER')).decode('ascii'),
-        'public_key': binascii.hexlify(key.publickey().exportKey(format='DER')).decode('ascii'),
-    }
+    pair = RSA.generate(KEY_BITS)
+    return {'private_key': _der_hex(pair), 'public_key': _der_hex(pair.public_key())}
+
+
+def _store_once(path, wallet):
+    """Writes the wallet to path unless another process created the file first."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    draft = f'{path}.{os.getpid()}.tmp'
+    with open(draft, 'w', encoding='utf-8') as out:
+        json.dump(wallet, out, indent=2)
+    try:
+        os.chmod(draft, 0o600)
+    except OSError:
+        pass
+    try:
+        os.link(draft, path)   # fails if the file already exists, so the first writer wins
+    except FileExistsError:
+        pass
+    os.remove(draft)
 
 
 def load_node_wallet(path):
     """Loads this node's RSA wallet from path, creating it on first run."""
     if not os.path.exists(path):
-        parent = os.path.dirname(os.path.abspath(path))
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        wallet = new_wallet()
-        temp = f'{path}.{os.getpid()}.tmp'
-        with open(temp, 'w', encoding='utf-8') as f:
-            json.dump(wallet, f, indent=2)
-        try:
-            os.chmod(temp, 0o600)
-        except OSError:
-            pass
-        try:
-            os.link(temp, path)
-        except FileExistsError:
-            pass
-        os.remove(temp)
-    with open(path, encoding='utf-8') as f:
-        return json.load(f)
+        _store_once(path, create_wallet())
+    with open(path, encoding='utf-8') as stored:
+        return json.load(stored)
 
 
 def make_tx(wallet, tx_type, data):
